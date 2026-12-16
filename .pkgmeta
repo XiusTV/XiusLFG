@@ -1,0 +1,9 @@
+package-as: XiusLFG
+
+required-dependencies:
+  - xius-core
+
+ignore:
+  - .github
+  - .gitignore
+  - "*.zip"

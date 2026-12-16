@@ -1,0 +1,28 @@
+## Interface: 120100, 16001
+## Title: |cffFFD100Xius|r LFG
+## Notes: Dual-pane Group Finder browse with filters, whispers, and distance sort. Requires XiusCore. Type /xlfg
+## Author: Xius
+## Version: 1.0.0
+## IconTexture: Interface\Icons\INV_Misc_GroupNeedMore
+## LoadSavedVariablesFirst: 1
+## SavedVariables: XiusLFGDB
+## SavedVariablesPerCharacter: XiusLFGCharDB, XiusLFGWhisperDB
+## X-Website: https://github.com/XiusTV/XiusLFG
+## Group: XiusCore
+## Dependencies: XiusCore
+## X-Part-Of: XiusCore
+## AllowLoadGameType: forever, camelot
+## DefaultState: enabled
+
+Core.lua
+Data\Zones.lua
+Data\Dungeons.lua
+Data\Proximity.lua
+Data\Filters.lua
+Data\Listings.lua
+Services\Requests.lua
+Services\Whispers.lua
+UI\Style.lua
+UI\Details.lua
+UI\Browse.lua
+Options.lua
