@@ -39,12 +39,6 @@ local BUBBLE_R, BUBBLE_PAD_X, BUBBLE_PAD_Y = 9, 10, 6
 local LEADER_CROWN = "|TInterface\\GroupFrame\\UI-Group-LeaderIcon:14:14|t "
 local PROXIMITY_COLORS = Style.PROXIMITY_COLORS
 
-local ROLE_ATLAS_SUFFIX = {
-    TANK = "tank",
-    HEALER = "heal",
-    DAMAGER = "dps",
-}
-
 local panel
 local noteCard
 local currentEntry
@@ -102,6 +96,13 @@ local function SendTell(target, text)
     end
 end
 
+-- Pixel slices of UI-LFG-ICON-ROLES (256 sheet, 67 cells) — same as Style.SetRoleGlyph.
+local ROLE_TEX_MARKUP = {
+    TANK = "|TInterface\\LFGFrame\\UI-LFG-ICON-ROLES:14:14:0:0:256:256:0:67:67:134|t",
+    HEALER = "|TInterface\\LFGFrame\\UI-LFG-ICON-ROLES:14:14:0:0:256:256:67:134:0:67|t",
+    DAMAGER = "|TInterface\\LFGFrame\\UI-LFG-ICON-ROLES:14:14:0:0:256:256:67:134:67:134|t",
+}
+
 local function RoleGlyphMarkup(roles)
     if type(roles) ~= "table" then
         return ""
@@ -109,14 +110,7 @@ local function RoleGlyphMarkup(roles)
     local out = ""
     for _, key in ipairs({ "TANK", "HEALER", "DAMAGER" }) do
         if roles[key] then
-            local suffix = ROLE_ATLAS_SUFFIX[key]
-            local atlas = suffix and ("groupfinder-icon-role-micro-" .. suffix)
-            if atlas and Style.HasAtlas(atlas) then
-                out = out .. format("|A:%s:14:14:0:0|a", atlas)
-            else
-                local short = key == "TANK" and "T" or key == "HEALER" and "H" or "D"
-                out = out .. short
-            end
+            out = out .. (ROLE_TEX_MARKUP[key] or "")
         end
     end
     return out

@@ -20,20 +20,22 @@ local abs = math.abs
 local lower = string.lower
 
 Style.COLORS = {
-    window = { 0.045, 0.036, 0.028, 1 },
-    headerTop = { 0.11, 0.085, 0.062, 1 },
-    headerBottom = { 0.065, 0.050, 0.036, 1 },
-    headerRule = { 0.44, 0.33, 0.20, 0.80 },
-    footerRule = { 0.45, 0.34, 0.20, 0.75 },
-    footerBg = { 0.058, 0.045, 0.033, 0.96 },
-    subFilterBg = { 0.070, 0.055, 0.040, 0.94 },
-    subFilterRule = { 0.38, 0.28, 0.17, 0.72 },
-    paneHeaderTint = { 0.62, 0.54, 0.44, 1 },
-    paneBg = { 0.022, 0.017, 0.013, 0.58 },
-    paneBorder = { 0.42, 0.31, 0.19, 0.88 },
-    panelBorder = { 0.56, 0.43, 0.26, 0.92 },
+    -- Warm Group Finder base: translucent so stock GF art reads through.
+    window = { 0.10, 0.08, 0.06, 0.55 },
+    headerTop = { 0.14, 0.11, 0.08, 0.72 },
+    headerBottom = { 0.09, 0.07, 0.05, 0.55 },
+    headerRule = { 0.55, 0.42, 0.24, 0.70 },
+    footerRule = { 0.55, 0.42, 0.24, 0.65 },
+    footerBg = { 0.08, 0.06, 0.045, 0.70 },
+    subFilterBg = { 0.09, 0.07, 0.05, 0.55 },
+    subFilterRule = { 0.48, 0.36, 0.20, 0.55 },
+    paneHeaderTint = { 0.72, 0.62, 0.48, 1 },
+    paneBg = { 0.06, 0.045, 0.032, 0.38 },
+    paneBorder = { 0.72, 0.58, 0.34, 1 },
+    panelBorder = { 0.78, 0.64, 0.38, 1 },
     panelBorderTexture = "Interface\\Tooltips\\UI-Tooltip-Border",
-    noteCardBg = { 0.085, 0.068, 0.052, 1 },
+    panelBgTexture = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+    noteCardBg = { 0.10, 0.08, 0.055, 0.92 },
     rowTint = { 0.94, 0.87, 0.75 },
     rowRule = { 0.91, 0.77, 0.50, 0.10 },
     whisperRule = { 0.91, 0.77, 0.50, 0.26 },
@@ -42,10 +44,10 @@ Style.COLORS = {
     rowSelected = { 0.83, 0.57, 0.30, 0.38 },
     rowMarker = { 0.97, 0.73, 0.38, 1 },
     whisperSelectedBorder = { 0.85, 0.65, 0.36, 0.96 },
-    filterBorderIdle = { 0.42, 0.32, 0.20, 1 },
-    filterFillIdle = { 0.085, 0.068, 0.052, 1 },
-    filterBorderGold = { 0.92, 0.68, 0.32, 1 },
-    filterFillGold = { 0.34, 0.22, 0.10, 1 },
+    filterBorderIdle = { 0.50, 0.40, 0.26, 1 },
+    filterFillIdle = { 0.10, 0.08, 0.055, 0.85 },
+    filterBorderGold = { 0.95, 0.78, 0.35, 1 },
+    filterFillGold = { 0.28, 0.20, 0.08, 0.95 },
     filterBorderGreen = { 0.25, 0.90, 0.35, 1 },
     filterFillGreen = { 0.07, 0.23, 0.09, 1 },
     filterBorderRed = { 0.89, 0.30, 0.23, 1 },
@@ -54,8 +56,8 @@ Style.COLORS = {
     textActivity = { 0.80, 0.76, 0.69 },
     textNote = { 0.94, 0.83, 0.53 },
     textMuted = { 0.76, 0.70, 0.62 },
-    inputBorder = { 0.44, 0.33, 0.21, 1 },
-    inputBg = { 0.032, 0.025, 0.020, 1 },
+    inputBorder = { 0.55, 0.42, 0.24, 1 },
+    inputBg = { 0.06, 0.045, 0.032, 0.90 },
     bubbleIncoming = { 0.24, 0.22, 0.20 },
     bubbleOutgoing = { 0.06, 0.35, 0.76 },
     chatDivider = { 0.93, 0.74, 0.40, 0.48 },
@@ -71,6 +73,13 @@ local ROLE_ICONS = {
     DAMAGER = "dps",
 }
 local ROLE_TEX_FALLBACK = "Interface\\LFGFrame\\UI-LFG-ICON-ROLES"
+-- Classic/Forever UI-LFG-ICON-ROLES sheet (256x256, 67x67 cells via GetTexCoordsByGrid).
+-- Prefer these over atlases: Forever atlas names have shown wrong glyphs (eyes/checks).
+local ROLE_TEX_COORDS = {
+    TANK = { 0, 67 / 256, 67 / 256, 134 / 256 },
+    HEALER = { 67 / 256, 134 / 256, 0, 67 / 256 },
+    DAMAGER = { 67 / 256, 134 / 256, 67 / 256, 134 / 256 },
+}
 local CLASS_TEX_FALLBACK = "Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes"
 
 local atlasCache = {}
@@ -238,26 +247,39 @@ function Style.SetRoleGlyph(tex, roleKey, isLarge)
     if not tex then
         return false
     end
+    -- Stock sheet coords first — reliable tank/heal/dps on Classic Forever.
+    if type(_G.GetTexCoordsForRole) == "function" and roleKey then
+        local ok, l, r, t, b = pcall(_G.GetTexCoordsForRole, roleKey)
+        if ok and type(l) == "number" and type(r) == "number" then
+            tex:SetTexture(ROLE_TEX_FALLBACK, "CLAMP", "CLAMP", "TRILINEAR")
+            tex:SetTexCoord(l, r, t, b)
+            Style.Smooth(tex)
+            tex:SetDesaturated(false)
+            tex:SetVertexColor(1, 1, 1, 1)
+            return true
+        end
+    end
+    local coords = ROLE_TEX_COORDS[roleKey]
+    if coords then
+        tex:SetTexture(ROLE_TEX_FALLBACK, "CLAMP", "CLAMP", "TRILINEAR")
+        tex:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
+        Style.Smooth(tex)
+        tex:SetDesaturated(false)
+        tex:SetVertexColor(1, 1, 1, 1)
+        return true
+    end
+    -- Atlases only after sheet coords; some Forever builds mis-map role atlases.
     local suffix = ROLE_ICONS[roleKey]
     local atlas = suffix and ("groupfinder-icon-role-" .. (isLarge and "large" or "micro") .. "-" .. suffix)
     if atlas and Style.HasAtlas(atlas) then
         tex:SetAtlas(atlas, false, "TRILINEAR")
         tex:SetTexCoord(0, 1, 0, 1)
         Style.Smooth(tex)
+        tex:SetDesaturated(false)
+        tex:SetVertexColor(1, 1, 1, 1)
         return true
     end
-    if type(_G.GetTexCoordsForRole) == "function" and roleKey then
-        local ok, l, r, t, b = pcall(_G.GetTexCoordsForRole, roleKey)
-        if ok and l then
-            tex:SetTexture(ROLE_TEX_FALLBACK, "CLAMP", "CLAMP", "TRILINEAR")
-            tex:SetTexCoord(l, r, t, b)
-            Style.Smooth(tex)
-            return true
-        end
-    end
-    tex:SetTexture(ROLE_TEX_FALLBACK)
-    tex:SetTexCoord(0, 1, 0, 1)
-    Style.Smooth(tex)
+    tex:Hide()
     return false
 end
 
@@ -287,11 +309,15 @@ function Style.CreateSidePanel(parent, name)
     bg:SetColorTexture(unpack(C.window))
     frame._bg = bg
 
+    -- Tooltip-edge chrome matches stock GF inset panes (not flat charcoal alone).
     frame:SetBackdrop({
+        bgFile = C.panelBgTexture,
         edgeFile = C.panelBorderTexture,
-        edgeSize = 12,
+        edgeSize = 14,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
     })
     frame:SetBackdropBorderColor(unpack(C.panelBorder))
+    frame:SetBackdropColor(0.08, 0.06, 0.04, 0.55)
     return frame
 end
 
@@ -300,15 +326,19 @@ function Style.CreatePanelButton(parent, text, bgColor, fontName)
     local button = CreateFrame("Button", nil, parent, "BackdropTemplate")
     Fn.GuardBackdrop(button)
     button:SetBackdrop({
+        bgFile = C.panelBgTexture,
         edgeFile = C.panelBorderTexture,
-        edgeSize = 8,
+        edgeSize = 10,
+        insets = { left = 2, right = 2, top = 2, bottom = 2 },
     })
     button:SetBackdropBorderColor(unpack(C.panelBorder))
+    button:SetBackdropColor(0.10, 0.08, 0.055, 0.85)
 
     local paper = button:CreateTexture(nil, "BACKGROUND")
     paper:SetPoint("TOPLEFT", 3, -3)
     paper:SetPoint("BOTTOMRIGHT", -3, 3)
-    paper:SetColorTexture(unpack(bgColor or C.window))
+    local fill = bgColor or C.window
+    paper:SetColorTexture(fill[1], fill[2], fill[3], fill[4] or 0.75)
     button._paper = paper
 
     local highlight = button:CreateTexture(nil, "HIGHLIGHT")
@@ -547,6 +577,63 @@ function Style.CreateFilterButton(parent, width, height, isClassFilter)
             self.slash:Hide()
             self.border:SetColorTexture(unpack(C.filterBorderIdle))
             self.fill:SetColorTexture(unpack(C.filterFillIdle))
+        end
+    end
+
+    btn:SetFilterState(nil, false)
+    return btn
+end
+
+-- Has/Needs role toggles: stock tank/heal/dps glyphs sized to the label, not oval check/slash chrome.
+function Style.CreateRoleFilterButton(parent, roleKey, iconSize)
+    iconSize = iconSize or 22
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(iconSize + 6, iconSize + 6)
+    btn.roleKey = roleKey
+
+    local hover = btn:CreateTexture(nil, "HIGHLIGHT")
+    hover:SetAllPoints()
+    hover:SetColorTexture(1, 0.82, 0.42, 0.18)
+
+    local border = btn:CreateTexture(nil, "BACKGROUND")
+    border:SetPoint("TOPLEFT", 1, -1)
+    border:SetPoint("BOTTOMRIGHT", -1, 1)
+    if Style.HasAtlas("UI-Frame-IconRing") then
+        border:SetAtlas("UI-Frame-IconRing", false)
+    else
+        border:SetTexture("Interface\\Buttons\\UI-Quickslot2")
+        border:SetTexCoord(0.2, 0.8, 0.2, 0.8)
+    end
+    border:SetVertexColor(0.55, 0.45, 0.30, 0.95)
+    btn.border = border
+
+    local icon = btn:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(iconSize, iconSize)
+    icon:SetPoint("CENTER")
+    Style.SetRoleGlyph(icon, roleKey, false)
+    btn.icon = icon
+
+    function btn:SetFilterState(state, disabled)
+        if disabled then
+            self:SetEnabled(false)
+            self:SetAlpha(0.40)
+            if self.icon.SetDesaturated then
+                self.icon:SetDesaturated(true)
+            end
+            self.border:SetVertexColor(0.35, 0.30, 0.22, 0.80)
+            return
+        end
+        self:SetEnabled(true)
+        self:SetAlpha(1)
+        if self.icon.SetDesaturated then
+            self.icon:SetDesaturated(false)
+        end
+        if state == true then
+            self.border:SetVertexColor(0.98, 0.82, 0.35, 1)
+            self.icon:SetVertexColor(1, 1, 1, 1)
+        else
+            self.border:SetVertexColor(0.55, 0.45, 0.30, 0.95)
+            self.icon:SetVertexColor(0.85, 0.85, 0.85, 1)
         end
     end
 

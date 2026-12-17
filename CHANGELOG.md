@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1]
+
+### Fixed
+- Browse chrome uses translucent Group Finder art + tooltip borders instead of flat charcoal fills.
+- Has/Needs filters show stock tank/heal/dps role icons (UI-LFG-ICON-ROLES coords), not oval check/slash chrome.
+- Removed SetResizable/StartSizing/SetMovable on Blizzard LFGParentFrame to stop ADDON_ACTION_FORBIDDEN on List Self / dungeon queue; drag and resize are point/cursor based; stock size restore stays deferred.
+
 ## [1.0.0]
 
 ### Added
