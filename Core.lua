@@ -38,7 +38,7 @@ local Fn = ns.Fn
 
 Const.ADDON = addonName
 Const.TITLE = "Xius LFG"
-Const.VERSION = "1.0.0"
+Const.VERSION = "1.0.1"
 Const.PREFIX = "|cffFFD100Xius LFG:|r "
 Const.DEFAULT_INVITE = "inv for [activity], [level] [class] [role]"
 Const.DEFAULT_RECRUIT = "[activity]? need [role]"

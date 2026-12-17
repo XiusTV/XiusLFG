@@ -23,7 +23,6 @@ local tostring = tostring
 local tonumber = tonumber
 local unpack = unpack
 local insert = table.insert
-local remove = table.remove
 local wipe = table.wipe
 local sort = table.sort
 local floor = math.floor
@@ -83,7 +82,6 @@ local stockWidth, stockHeight
 local sizingBrowse = false
 local resizingActive = false
 local resizeReady = false
-local savedResizeBounds
 local pendingResizeStop = false
 local pendingResizeReset = false
 local resizeHandle
@@ -514,6 +512,8 @@ function H.SyncFinderSize()
         h = max(stockH, min(wantedH, maxH))
         sizingBrowse = true
     else
+        -- Leaving browse: restore stock size only. Callers must prefer DeferSyncFinderSize
+        -- so restore is not on the same stack as Listing/List Self secure handlers.
         w = stockWidth
         h = stockHeight
         sizingBrowse = false
@@ -557,15 +557,9 @@ function H.AttachFinderDragging(finder)
     handle:RegisterForDrag("LeftButton")
     handle:EnableMouse(false)
 
-    local ready, moving, pendingStop = false, false, false
-    local function Prepare()
-        if ready or InCombatLockdown() or (finder.IsForbidden and finder:IsForbidden()) then
-            return
-        end
-        pcall(finder.SetMovable, finder, true)
-        pcall(finder.SetClampedToScreen, finder, true)
-        ready = true
-    end
+    -- Point-based drag only. Avoid SetMovable/StartMoving on LFGParentFrame (secure taint).
+    local moving, pendingStop = false, false
+    local dragDX, dragDY
     local function Stop()
         if not moving then
             return
@@ -574,21 +568,53 @@ function H.AttachFinderDragging(finder)
             pendingStop = true
             return
         end
-        pcall(finder.StopMovingOrSizing, finder)
         moving, pendingStop = false, false
+        handle:SetScript("OnUpdate", nil)
+        Browse.SyncSidePanels()
+    end
+    local function OnDragUpdate()
+        if not moving or InCombatLockdown() then
+            return
+        end
+        local scale = Fn.Num(finder:GetEffectiveScale()) or 1
+        if scale <= 0 or not dragDX or not dragDY then
+            return
+        end
+        local mx, my = _G.GetCursorPosition()
+        mx, my = Fn.Num(mx), Fn.Num(my)
+        if not mx or not my then
+            return
+        end
+        local ui = _G.UIParent
+        if not ui then
+            return
+        end
+        finder:ClearAllPoints()
+        finder:SetPoint("BOTTOMLEFT", ui, "BOTTOMLEFT", (mx / scale) - dragDX, (my / scale) - dragDY)
         Browse.SyncSidePanels()
     end
 
     handle:SetScript("OnDragStart", function(_, button)
-        if (button and button ~= "LeftButton") or InCombatLockdown() then
+        if (button and button ~= "LeftButton") or InCombatLockdown()
+            or (finder.IsForbidden and finder:IsForbidden()) then
             return
         end
-        Prepare()
-        if not ready or moving then
+        if moving then
             return
         end
-        pcall(finder.StartMoving, finder)
+        local scale = Fn.Num(finder:GetEffectiveScale()) or 1
+        local left = Fn.Num(finder:GetLeft())
+        local bottom = Fn.Num(finder:GetBottom())
+        local mx, my = _G.GetCursorPosition()
+        mx, my = Fn.Num(mx), Fn.Num(my)
+        if scale <= 0 or not left or not bottom or not mx or not my then
+            return
+        end
+        dragDX = (mx / scale) - left
+        dragDY = (my / scale) - bottom
         moving = true
+        handle:SetScript("OnUpdate", OnDragUpdate)
+        OnDragUpdate()
     end)
     handle:SetScript("OnDragStop", Stop)
     handle:SetScript("OnHide", Stop)
@@ -635,27 +661,15 @@ function H.AttachResizeHandle(panel, finder)
     handle:RegisterForDrag("LeftButton")
 
     local cursorShown = false
+    local resizeMinW, resizeMinH, resizeMaxW, resizeMaxH
     local function ClearCursor()
         if cursorShown then
             _G.SetCursor(nil)
             cursorShown = false
         end
     end
-    local function Prepare()
-        if resizeReady or InCombatLockdown() or (finder.IsForbidden and finder:IsForbidden()) then
-            return
-        end
-        if finder.GetResizeBounds then
-            savedResizeBounds = { pcall(finder.GetResizeBounds, finder) }
-            if savedResizeBounds[1] then
-                remove(savedResizeBounds, 1)
-            else
-                savedResizeBounds = nil
-            end
-        end
-        pcall(finder.SetResizable, finder, true)
-        resizeReady = true
-    end
+    -- Manual cursor resize + SetSize only. Never SetResizable / StartSizing /
+    -- SetResizeBounds on LFGParentFrame — those taint List Self / dungeon queue.
     local function StopSizing()
         if not resizingActive then
             return false
@@ -664,11 +678,8 @@ function H.AttachResizeHandle(panel, finder)
             pendingResizeStop = true
             return false
         end
-        resizingActive, pendingResizeStop = false, false
-        pcall(finder.StopMovingOrSizing, finder)
-        if savedResizeBounds and finder.SetResizeBounds then
-            pcall(finder.SetResizeBounds, finder, unpack(savedResizeBounds))
-        end
+        resizingActive, pendingResizeStop, resizeReady = false, false, false
+        handle:SetScript("OnUpdate", nil)
         local w, h = finder:GetSize()
         w, h = Fn.Num(w), Fn.Num(h)
         if w and h and w >= MIN_W and h >= MIN_H then
@@ -677,6 +688,31 @@ function H.AttachResizeHandle(panel, finder)
             char.browseHeight = floor(h + 0.5)
         end
         return true
+    end
+    local function OnResizeUpdate()
+        if not resizingActive or InCombatLockdown() then
+            return
+        end
+        local scale = Fn.Num(finder:GetEffectiveScale()) or 1
+        if scale <= 0 then
+            return
+        end
+        local left = Fn.Num(finder:GetLeft())
+        local top = Fn.Num(finder:GetTop())
+        local mx, my = _G.GetCursorPosition()
+        mx, my = Fn.Num(mx), Fn.Num(my)
+        if not left or not top or not mx or not my then
+            return
+        end
+        mx, my = mx / scale, my / scale
+        local w = max(resizeMinW, min(resizeMaxW, mx - left))
+        local h = max(resizeMinH, min(resizeMaxH, top - my))
+        local cw, ch = finder:GetSize()
+        cw, ch = Fn.Num(cw) or 0, Fn.Num(ch) or 0
+        if floor(cw + 0.5) ~= floor(w + 0.5) or floor(ch + 0.5) ~= floor(h + 0.5) then
+            pcall(finder.SetSize, finder, w, h)
+            Browse.SyncSidePanels()
+        end
     end
 
     handle:SetScript("OnEnter", function()
@@ -695,23 +731,21 @@ function H.AttachResizeHandle(panel, finder)
             or (finder.IsForbidden and finder:IsForbidden()) or not panel:IsVisible() then
             return
         end
-        Prepare()
-        if not resizeReady then
+        if not H.IsBrowsePageActive() then
             return
         end
         local maxW, maxH = H.FinderSizeLimits(finder)
-        local minW = max(stockWidth or 560, min(MIN_W, maxW))
-        local minH = max(stockHeight or 480, min(MIN_H, maxH))
-        if finder.SetResizeBounds then
-            pcall(finder.SetResizeBounds, finder, minW, minH, max(minW, maxW), max(minH, maxH))
-        end
+        resizeMinW = max(stockWidth or 560, min(MIN_W, maxW))
+        resizeMinH = max(stockHeight or 480, min(MIN_H, maxH))
+        resizeMaxW, resizeMaxH = max(resizeMinW, maxW), max(resizeMinH, maxH)
         H.PinFinderTopLeft(finder)
-        resizingActive = true
-        pcall(finder.StartSizing, finder, "BOTTOMRIGHT", true)
+        resizingActive, resizeReady = true, true
+        handle:SetScript("OnUpdate", OnResizeUpdate)
+        OnResizeUpdate()
     end)
     handle:SetScript("OnDragStop", function()
         if StopSizing() then
-            H.SyncFinderSize()
+            H.DeferSyncFinderSize()
         end
     end)
     local core = _G.XiusCore or _G.XiusUI
@@ -726,7 +760,7 @@ function H.AttachResizeHandle(panel, finder)
                 pendingResizeReset = false
                 Browse.ResetSize()
             elseif pendingResizeStop and StopSizing() then
-                H.SyncFinderSize()
+                H.DeferSyncFinderSize()
             end
             handle:EnableMouse(not InCombatLockdown())
         end)
@@ -743,7 +777,7 @@ function H.AttachResizeHandle(panel, finder)
                     pendingResizeReset = false
                     Browse.ResetSize()
                 elseif pendingResizeStop and StopSizing() then
-                    H.SyncFinderSize()
+                    H.DeferSyncFinderSize()
                 end
                 handle:EnableMouse(not InCombatLockdown())
             end
@@ -1411,22 +1445,19 @@ function H.BuildGroupSubFilters(bar, pane)
     pane.roleFilterButtons = {}
     local row = CreateFrame("Frame", nil, bar)
     row:SetPoint("CENTER")
-    row:SetHeight(32)
+    row:SetHeight(28)
 
     local function MakeRoleGroup(startX, title, isOpenings)
         local lbl = Style.Label(row, title, "XiusLFGHeadingFont")
         lbl:SetPoint("LEFT", row, "LEFT", startX, 0)
         lbl:SetWordWrap(false)
-        local x = startX + ceil(lbl:GetUnboundedStringWidth() or 32) + 12
+        local labelH = Fn.Num(lbl:GetStringHeight()) or 14
+        local iconSize = max(18, min(24, floor(labelH + 6)))
+        local x = startX + ceil(lbl:GetUnboundedStringWidth() or 32) + 8
         for _, key in ipairs(ROLE_KEYS) do
-            local btn = Style.CreateFilterButton(row, 52, 32, false)
+            local btn = Style.CreateRoleFilterButton(row, key, iconSize)
             btn:SetPoint("LEFT", row, "LEFT", x, 0)
-            btn.roleKey = key
             btn.openings = isOpenings
-            btn.icon = btn:CreateTexture(nil, "ARTWORK")
-            btn.icon:SetSize(24, 24)
-            btn.icon:SetPoint("CENTER")
-            Style.SetRoleGlyph(btn.icon, key, false)
             btn:SetScript("OnClick", function(self)
                 if self:IsEnabled() then
                     H.ToggleGroupRoleFilter(key, isOpenings)
@@ -1438,13 +1469,13 @@ function H.BuildGroupSubFilters(bar, pane)
                 or "Show groups with every selected role. This filters groups only."
             H.AttachTooltip(btn, ROLE_LABELS[key], hint)
             insert(pane.roleFilterButtons, btn)
-            x = x + 60
+            x = x + (iconSize + 6) + 6
         end
-        return x - 8
+        return x - 4
     end
 
     local afterHas = MakeRoleGroup(0, "Has", false)
-    local totalW = MakeRoleGroup(afterHas + 20, "Needs", true)
+    local totalW = MakeRoleGroup(afterHas + 16, "Needs", true)
     row:SetWidth(totalW)
 
     bar:SetScript("OnSizeChanged", function(_, width)
@@ -1571,14 +1602,18 @@ function H.CreateScrollPane(parent, kind)
     pane.rows = {}
 
     local paneFill = pane:CreateTexture(nil, "BACKGROUND")
-    paneFill:SetPoint("TOPLEFT", 2, -2)
-    paneFill:SetPoint("BOTTOMRIGHT", -2, 2)
+    paneFill:SetPoint("TOPLEFT", 4, -4)
+    paneFill:SetPoint("BOTTOMRIGHT", -4, 4)
     paneFill:SetColorTexture(unpack(C.paneBg))
+    -- Stock tooltip border tiling (not flat SetColorTexture chrome).
     pane:SetBackdrop({
+        bgFile = C.panelBgTexture,
         edgeFile = C.panelBorderTexture,
-        edgeSize = 10,
+        edgeSize = 14,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
     })
     pane:SetBackdropBorderColor(unpack(C.paneBorder))
+    pane:SetBackdropColor(0.07, 0.055, 0.040, 0.40)
 
     local header = CreateFrame("Button", nil, pane)
     header:SetPoint("TOPLEFT", 2, -2)
@@ -2299,8 +2334,8 @@ function H.UpdateHeaderGradient()
     if not headerBackground or not headerFill or not filterFill or not filterTray then
         return
     end
-    local topR, topG, topB = C.headerTop[1], C.headerTop[2], C.headerTop[3]
-    local botR, botG, botB = C.headerBottom[1], C.headerBottom[2], C.headerBottom[3]
+    local topR, topG, topB, topA = C.headerTop[1], C.headerTop[2], C.headerTop[3], C.headerTop[4] or 0.72
+    local botR, botG, botB, botA = C.headerBottom[1], C.headerBottom[2], C.headerBottom[3], C.headerBottom[4] or 0.55
     local hHeight = Fn.Num(headerBackground:GetHeight()) or 56
     local tHeight = Fn.Num(filterTray:GetHeight()) or 50
     local denom = hHeight + tHeight + 4
@@ -2308,8 +2343,10 @@ function H.UpdateHeaderGradient()
     local seamR = topR + (botR - topR) * progress
     local seamG = topG + (botG - topG) * progress
     local seamB = topB + (botB - topB) * progress
-    Style.SetGradient(headerFill, "VERTICAL", seamR, seamG, seamB, 1, topR, topG, topB, 1)
-    Style.SetGradient(filterFill, "VERTICAL", botR, botG, botB, 1, seamR, seamG, seamB, 1)
+    local seamA = topA + (botA - topA) * progress
+    -- Translucent wash so stock Group Finder header art remains visible.
+    Style.SetGradient(headerFill, "VERTICAL", seamR, seamG, seamB, seamA, topR, topG, topB, topA)
+    Style.SetGradient(filterFill, "VERTICAL", botR, botG, botB, botA, seamR, seamG, seamB, seamA)
 end
 
 function H.OnBrowsePanelShow()
@@ -2356,6 +2393,7 @@ function H.BuildBrowsePanel(host)
     headerBackground:SetPoint("BOTTOMRIGHT", panel, "TOPRIGHT", 0, 0)
     headerFill = headerBackground:CreateTexture(nil, "BACKGROUND", nil, -6)
     headerFill:SetAllPoints()
+    -- Soft warm wash only — leave stock GF header chrome visible underneath.
     headerBackground:Hide()
 
     local tray = H.BuildFilterTray(panel)
@@ -2373,13 +2411,26 @@ function H.BuildBrowsePanel(host)
     art:SetAllPoints(backing)
     if Style.HasAtlas("groupfinder-background") then
         art:SetAtlas("groupfinder-background", false)
-        art:SetAlpha(0.58)
+        art:SetAlpha(0.88)
     else
-        art:SetTexture("Interface\\FrameGeneral\\UI-Background-Rock")
-        art:SetHorizTile(true)
-        art:SetVertTile(true)
-        art:SetAlpha(0.42)
+        art:SetTexture("Interface\\LFGFrame\\UI-LFG-BACKGROUND-Dungeoneering")
+        art:SetTexCoord(0, 1, 0, 1)
+        art:SetAlpha(0.72)
     end
+
+    -- Outer edge matching stock GF inset panes (tooltip border, not flat charcoal).
+    local chrome = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+    Fn.GuardBackdrop(chrome)
+    chrome:SetPoint("TOPLEFT", tray, "BOTTOMLEFT", -6, 2)
+    chrome:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0)
+    chrome:SetBackdrop({
+        edgeFile = C.panelBorderTexture,
+        edgeSize = 14,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    chrome:SetBackdropBorderColor(unpack(C.paneBorder))
+    chrome:SetFrameLevel(panel:GetFrameLevel())
+    chrome:EnableMouse(false)
 
     tray:HookScript("OnSizeChanged", H.UpdateHeaderGradient)
     H.UpdateHeaderGradient()
@@ -2427,7 +2478,7 @@ function H.ShowBrowseUI()
         if mainFrame:IsShown() then
             mainFrame:Hide()
         end
-        H.SyncFinderSize()
+        H.DeferSyncFinderSize()
         return
     end
     H.SyncFinderSize()
@@ -2467,6 +2518,8 @@ function H.TryAttach()
     browseHost = host
     parentFrame = finder
     listingFrame = _G.LFGListingFrame
+    -- Never SetTitle / SetResizable / SetMovable on Listing, Who, or Parent —
+    -- those taint List Self / dungeon queue (ADDON_ACTION_FORBIDDEN UNKNOWN()).
     H.CaptureStockSize(finder)
     local panel = H.BuildBrowsePanel(host)
     H.AttachFinderDragging(finder)
