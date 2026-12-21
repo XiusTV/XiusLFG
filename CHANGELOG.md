@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.0]
+
+### Added
+- Guild Blacklist in **Custom Whispers** to ignore specific guilds in Browse listings and whispers, with optional automatic whisper replies using `[guild]` and `[reason]` tokens.
+- Right-click **Ignore Guild** option in Browse listings when a player's guild is known.
+
+### Fixed
+- Invite and join whispers now fill `[activity]` from your queued or selected dungeons instead of picking the first dungeon on the other player's listing.
+- Fixed Custom Whispers settings page not refreshing immediately after adding or removing a blacklisted guild.
+
 ## [1.0.0]
 
 ### Added

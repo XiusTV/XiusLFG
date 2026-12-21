@@ -377,6 +377,9 @@ function Filters.Matches(listing, settings, prepared)
     if not listing then
         return false
     end
+    if ns.GuildIgnore and ns.GuildIgnore.MatchListing and ns.GuildIgnore.MatchListing(listing) then
+        return false
+    end
     if not settings then
         return true
     end

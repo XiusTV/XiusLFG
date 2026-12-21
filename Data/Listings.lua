@@ -54,6 +54,11 @@ local function ReadActivityMeta(activityID)
     return cached
 end
 
+function Listings.ActivityName(activityID)
+    local meta = ReadActivityMeta(activityID)
+    return meta and meta.name or nil
+end
+
 function Listings.ActivityNames(entry, batchCache)
     entry = Fn.Readable(entry, "table")
     if not entry then
@@ -163,20 +168,36 @@ function Listings.InvalidateAll()
     nativeReads.batch = nil
 end
 
+local function ReadResultList(fn)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local a, b = Fn.SafeCall(fn)
+    local tbl = Fn.Readable(b, "table") or Fn.Readable(a, "table")
+    if tbl and #tbl > 0 then
+        return tbl
+    end
+    return nil
+end
+
 local function ResultIDs(hostResults)
-    if hostResults and type(hostResults) == "table" then
+    if type(hostResults) == "table" and #hostResults > 0 then
         return hostResults
     end
-    if not C_LFGList then
-        return {}
+    if C_LFGList then
+        local filtered = ReadResultList(C_LFGList.GetFilteredSearchResults)
+        if filtered then
+            return filtered
+        end
+        local raw = ReadResultList(C_LFGList.GetSearchResults)
+        if raw then
+            return raw
+        end
     end
-    local _, current = Fn.SafeCall(C_LFGList.GetFilteredSearchResults)
-    current = Fn.Readable(current, "table")
-    if not current and C_LFGList.GetSearchResults then
-        _, current = Fn.SafeCall(C_LFGList.GetSearchResults)
-        current = Fn.Readable(current, "table")
+    if type(hostResults) == "table" then
+        return hostResults
     end
-    return current or {}
+    return {}
 end
 
 function Listings.CollectSearchResults(hostResults)

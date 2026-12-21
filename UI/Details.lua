@@ -132,6 +132,33 @@ local function EntryNoteText(entry)
     return Fn.Text(entry.listingComment) or Fn.Text(entry.comment)
 end
 
+local function EntryTargetName(entry)
+    if type(entry) ~= "table" then
+        return nil
+    end
+    return Fn.Text(entry.name) or (entry.leader and Fn.Text(entry.leader.name))
+end
+
+local function EntryConversationId(entry)
+    if type(entry) ~= "table" then
+        return nil
+    end
+    if entry.conversationID ~= nil then
+        return entry.conversationID
+    end
+    if type(entry.id) == "string" and entry.id:sub(1, 8) == "whisper:" then
+        return entry.id
+    end
+    local target = EntryTargetName(entry)
+    if target and Whispers and Whispers.ContactId then
+        local cid = Whispers.ContactId(target)
+        if cid then
+            return cid
+        end
+    end
+    return entry.id
+end
+
 local function ActivitySummary(entry)
     local activities = entry and entry.activities
     local count = type(activities) == "table" and #activities or 0
@@ -461,8 +488,9 @@ local function LayoutBubble(bubble, msg, maxTextW, y)
 end
 
 local function RefreshChatLog(f, entry, scrollToBottom)
-    local id = entry.conversationID or entry.id
-    local messages = (Whispers and Whispers.GetMessages and Whispers.GetMessages(id)) or {}
+    local id = EntryConversationId(entry)
+    local target = EntryTargetName(entry)
+    local messages = (Whispers and Whispers.GetMessages and Whispers.GetMessages(id, target)) or {}
     local viewW = max(120, (f.chatScroll:GetWidth() or (f:GetWidth() - 32)))
     f.chatContent:SetWidth(viewW)
 
@@ -908,9 +936,10 @@ local function PopulatePanel(f, entry, scrollToBottom)
 
     if mode == "full" then
         RefreshChatLog(f, entry, scrollToBottom)
-        local id = entry.conversationID or entry.id
-        if entry.isWhisper and Whispers and Whispers.MarkRead then
-            Whispers.MarkRead(id)
+        local id = EntryConversationId(entry)
+        local target = EntryTargetName(entry)
+        if Whispers and Whispers.MarkRead and id then
+            Whispers.MarkRead(id, target)
         end
     end
 end
@@ -924,8 +953,8 @@ function Details.Show(entry)
         Details.Hide()
         return
     end
-    local prevId = currentEntry and (currentEntry.conversationID or currentEntry.id)
-    local nextId = entry.conversationID or entry.id
+    local prevId = EntryConversationId(currentEntry)
+    local nextId = EntryConversationId(entry)
     local isNew = prevId ~= nextId or not (panel and panel:IsShown())
     currentEntry = entry
 
@@ -982,5 +1011,32 @@ function Details.RefreshSelection(entry)
     if entry and panel and panel:IsShown() then
         currentEntry = entry
         PopulatePanel(panel, entry, false)
+    end
+end
+
+function Details.IsViewingName(name)
+    if not (panel and panel:IsShown() and currentEntry and name) then
+        return false
+    end
+    local curCid = EntryConversationId(currentEntry)
+    local queryCid = Whispers and Whispers.ContactId and Whispers.ContactId(name)
+    if curCid and queryCid and curCid == queryCid then
+        return true
+    end
+    local target = EntryTargetName(currentEntry)
+    return target ~= nil and Fn.NormalizeName(target) == Fn.NormalizeName(name)
+end
+
+function Details.OnWhisperUpdated(contactId, contactName)
+    if not (panel and panel:IsShown() and currentEntry and mode == "full") then
+        return
+    end
+    local curCid = EntryConversationId(currentEntry)
+    local match = (contactId and curCid and contactId == curCid) or (contactName and Details.IsViewingName(contactName))
+    if match then
+        RefreshChatLog(panel, currentEntry, true)
+        if Whispers and Whispers.MarkRead then
+            Whispers.MarkRead(contactId, contactName)
+        end
     end
 end

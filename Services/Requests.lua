@@ -11,9 +11,11 @@ local Const = ns.Const
 local type = type
 local pcall = pcall
 local pairs = pairs
+local next = next
 local format = string.format
 local gsub = string.gsub
 local lower = string.lower
+local concat = table.concat
 
 local SendChatMessageFn
 local InChatMessagingLockdownFn
@@ -92,11 +94,171 @@ end
 
 local NormalizeName = Fn.NormalizeName
 
-local function ActivityLabel(entry, activity)
+local function AddActivityID(dst, seen, value)
+    local id = Fn.Num(value)
+    if id and id > 0 and id % 1 == 0 and not seen[id] then
+        seen[id] = true
+        dst[#dst + 1] = id
+    end
+end
+
+local function AppendActivityIDs(dst, seen, raw)
+    if raw == nil then
+        return
+    end
+    local num = Fn.Num(raw)
+    if num then
+        AddActivityID(dst, seen, num)
+        return
+    end
+    local tbl = Fn.Readable(raw, "table")
+    if not tbl then
+        return
+    end
+    if Fn.Num(tbl[1]) then
+        for i = 1, #tbl do
+            AddActivityID(dst, seen, tbl[i])
+        end
+        return
+    end
+    for key, val in pairs(tbl) do
+        if Fn.Readable(val, "boolean") == true then
+            AddActivityID(dst, seen, key)
+        end
+    end
+end
+
+local function ActiveEntryActivityIDs()
+    local ids, seen = {}, {}
+    local lfg = _G.C_LFGList
+    if type(lfg) ~= "table" or type(lfg.GetActiveEntryInfo) ~= "function" then
+        return ids
+    end
+    if type(lfg.HasActiveEntryInfo) == "function" then
+        local has = Fn.SafeCall(lfg.HasActiveEntryInfo)
+        if has == false then
+            return ids
+        end
+    end
+    local info = Fn.Readable(Fn.SafeCall(lfg.GetActiveEntryInfo), "table")
+    if not info then
+        return ids
+    end
+    AppendActivityIDs(ids, seen, info.activityIDs)
+    AppendActivityIDs(ids, seen, info.activityID)
+    return ids
+end
+
+local function BrowseActivityIDs(entry)
+    if ns.Browse and type(ns.Browse.GetSelectedActivityIDs) == "function" then
+        local ok, raw = pcall(ns.Browse.GetSelectedActivityIDs, entry)
+        if ok then
+            local ids, seen = {}, {}
+            AppendActivityIDs(ids, seen, raw)
+            return ids
+        end
+    end
+    return {}
+end
+
+local function BuildIDSet(ids)
+    local set = {}
+    local tbl = Fn.Readable(ids, "table")
+    if not tbl then
+        return set
+    end
+    for i = 1, #tbl do
+        local id = Fn.Num(tbl[i])
+        if id and id > 0 and id % 1 == 0 then
+            set[id] = true
+        end
+    end
+    return set
+end
+
+local function IntersectIDs(primary, filterSet)
+    local out = {}
+    for i = 1, #primary do
+        local id = primary[i]
+        if filterSet[id] then
+            out[#out + 1] = id
+        end
+    end
+    return out
+end
+
+local function JoinActivityNames(ids)
+    if #ids == 0 then
+        return nil
+    end
+    local names, seen = {}, {}
+    for i = 1, #ids do
+        local id = ids[i]
+        local name
+        if ns.Listings and type(ns.Listings.ActivityName) == "function" then
+            name = Fn.Text(ns.Listings.ActivityName(id))
+        elseif _G.C_LFGList and type(_G.C_LFGList.GetActivityInfoTable) == "function" then
+            local info = Fn.Readable(Fn.SafeCall(_G.C_LFGList.GetActivityInfoTable, id), "table")
+            if info then
+                name = Fn.Text(info.shortName) or Fn.Text(info.fullName)
+            end
+        end
+        if name and not seen[name] then
+            seen[name] = true
+            names[#names + 1] = name
+        end
+    end
+    if #names == 0 then
+        return nil
+    end
+    return concat(names, " / ")
+end
+
+local function ActivityLabel(entry, activity, preferPlayerQueue)
     activity = Fn.Text(activity)
     if activity then
         return activity
     end
+
+    local activeIDs = ActiveEntryActivityIDs()
+    local browseIDs = BrowseActivityIDs(entry)
+    local entrySet = type(entry) == "table" and BuildIDSet(entry.activityIDs) or {}
+    local hasEntryIDs = next(entrySet) ~= nil
+
+    if #activeIDs > 0 or #browseIDs > 0 then
+        local browseSet = #browseIDs > 0 and BuildIDSet(browseIDs) or nil
+        if #activeIDs > 0 and browseSet and hasEntryIDs then
+            local label = JoinActivityNames(IntersectIDs(IntersectIDs(activeIDs, browseSet), entrySet))
+            if label then
+                return label
+            end
+        end
+        if #activeIDs > 0 and hasEntryIDs then
+            local label = JoinActivityNames(IntersectIDs(activeIDs, entrySet))
+            if label then
+                return label
+            end
+        end
+        if #browseIDs > 0 and hasEntryIDs then
+            local label = JoinActivityNames(IntersectIDs(browseIDs, entrySet))
+            if label then
+                return label
+            end
+        end
+        if preferPlayerQueue then
+            if #activeIDs > 0 and browseSet then
+                local label = JoinActivityNames(IntersectIDs(activeIDs, browseSet))
+                if label then
+                    return label
+                end
+            end
+            local label = JoinActivityNames(activeIDs) or JoinActivityNames(browseIDs)
+            if label then
+                return label
+            end
+        end
+    end
+
     if type(entry) == "table" then
         if Fn.Text(entry.activity) then
             return entry.activity
@@ -151,7 +313,7 @@ local function BuildTokenMap(entry, activityOverride, usePlayerIdentity)
         level = level,
         class = class,
         role = role,
-        activity = ActivityLabel(entry, activityOverride),
+        activity = ActivityLabel(entry, activityOverride, not usePlayerIdentity),
         location = usePlayerIdentity and PlayerLocation() or (entryArea or PlayerLocation()),
         groupsize = tostring(GroupSize(entry)),
     }

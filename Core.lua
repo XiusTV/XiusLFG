@@ -27,6 +27,7 @@ ns.Proximity = ns.Proximity or {}
 ns.Zones = ns.Zones or {}
 ns.Dungeons = ns.Dungeons or {}
 ns.Requests = ns.Requests or {}
+ns.GuildIgnore = ns.GuildIgnore or {}
 ns.Whispers = ns.Whispers or {}
 ns.Details = ns.Details or {}
 ns.Browse = ns.Browse or {}
@@ -38,22 +39,27 @@ local Fn = ns.Fn
 
 Const.ADDON = addonName
 Const.TITLE = "Xius LFG"
-Const.VERSION = "1.0.0"
+Const.VERSION = "1.1.0"
 Const.PREFIX = "|cffFFD100Xius LFG:|r "
 Const.DEFAULT_INVITE = "inv for [activity], [level] [class] [role]"
 Const.DEFAULT_RECRUIT = "[activity]? need [role]"
+Const.DEFAULT_BLACKLIST_REASON = "Not inviting from this guild."
+Const.DEFAULT_BLACKLIST_WHISPER = "Sorry, your guild <[guild]> is blacklisted: [reason]"
 
 Const.DEFAULTS = {
     features = {
         whisperList = true,
         detailsPanel = true,
         inviteWhisper = true,
+        guildIgnoreReply = true,
     },
     detailsPanelInfoOnly = false,
     keepDetailsOpen = false,
     hideListingModifier = "CTRL",
     inviteTemplate = Const.DEFAULT_INVITE,
     recruitTemplate = Const.DEFAULT_RECRUIT,
+    blacklistTemplate = Const.DEFAULT_BLACKLIST_WHISPER,
+    ignoredGuilds = {},
 }
 
 Const.CHAR_DEFAULTS = {
@@ -144,7 +150,7 @@ function Fn.NormalizeName(name)
         return nil
     end
     if _G.Ambiguate then
-        local ok, short = pcall(_G.Ambiguate, name, "none")
+        local ok, short = pcall(_G.Ambiguate, name, "short")
         if ok and Fn.Text(short) then
             name = short
         end
@@ -339,6 +345,12 @@ local function SlashHandler(msg)
         Fn.Print("Browse window size reset.")
         return
     end
+    if msg == "debug" then
+        if ns.Browse.DebugStatus then
+            ns.Browse.DebugStatus()
+        end
+        return
+    end
     if ns.Browse.Toggle then
         ns.Browse.Toggle()
     else
@@ -364,6 +376,9 @@ boot:SetScript("OnEvent", function(self, event, name)
             Fn.EnsureCharDB()
             State.loaded = true
             Fn.RegisterWithCore()
+            if ns.GuildIgnore.OnLoaded then
+                ns.GuildIgnore.OnLoaded()
+            end
             if ns.Whispers.OnLoaded then
                 ns.Whispers.OnLoaded()
             end
@@ -384,5 +399,3 @@ boot:SetScript("OnEvent", function(self, event, name)
         self:UnregisterEvent("PLAYER_LOGIN")
     end
 end)
-
-_G.XiusLFG = ns

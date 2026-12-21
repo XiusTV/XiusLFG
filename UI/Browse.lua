@@ -75,7 +75,6 @@ local groupsPane, playersPane
 local footerLabel, whisperBtn, settingsBtn
 local filterTray, clearBtn, levelRow, minLevelEdit, maxLevelEdit
 local classButtons = {}
-local playerRoleDropDown
 local playstyleDropDown
 local refreshBtnOrigPoints
 local refreshBtnMoved = false
@@ -88,6 +87,7 @@ local pendingResizeStop = false
 local pendingResizeReset = false
 local resizeHandle
 local dragHandle
+local combatDeferred = {}
 
 ---------------------------------------------------------------------------
 -- Helpers
@@ -330,7 +330,7 @@ function H.CaptureStockSize(finder)
     end
     local w, h = finder:GetSize()
     w, h = Fn.Num(w), Fn.Num(h)
-    if w and h and w > 100 and h > 100 then
+    if w and h and w > 100 and h > 100 and w < 700 then
         stockWidth, stockHeight = floor(w + 0.5), floor(h + 0.5)
     end
 end
@@ -356,10 +356,25 @@ function H.IsListingOrCategoryHome()
     if listing and listing:IsShown() then
         return true
     end
+    local who = _G.LFGWhoListFrame
+    if who and who:IsShown() then
+        return true
+    end
+    local finder = parentFrame or _G.LFGParentFrame
+    if finder then
+        local tabIdx = (type(finder.GetTab) == "function" and Fn.Num(finder:GetTab())) or Fn.Num(finder.selectedTab)
+        if tabIdx and tabIdx ~= (_G.LFGPARENT_BROWSING_TAB_INDEX or 2) then
+            return true
+        end
+    end
     return false
 end
 
 function H.IsBrowsePageActive()
+    local finder = parentFrame or _G.LFGParentFrame
+    if finder and not finder:IsShown() then
+        return false
+    end
     local browse = browseHost or _G.LFGBrowseFrame
     if not browse or not browse:IsShown() then
         return false
@@ -484,19 +499,48 @@ function Browse.SyncSidePanels()
     end
 end
 
+function H.DeferAfterCombat(key, fn)
+    if type(fn) ~= "function" then
+        return
+    end
+    if not InCombatLockdown() then
+        pcall(fn)
+        return
+    end
+    local core = _G.XiusCore or _G.XiusUI
+    if type(core) == "table" and type(core.UseService) == "function" then
+        local ok, cg = pcall(core.UseService, core, "CombatGate")
+        if ok and type(cg) == "table" and type(cg.Defer) == "function" then
+            cg:Defer(key, fn)
+            return
+        end
+    end
+    combatDeferred[key or fn] = fn
+    if eventFrame then
+        eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    end
+end
+
 function H.SyncFinderSize()
     local finder = parentFrame
-    if not finder or not finder:IsVisible() then
+    if not finder then
         return
     end
     if finder.IsForbidden and finder:IsForbidden() then
         return
     end
-    if InCombatLockdown() then
-        return
-    end
     H.CaptureStockSize(finder)
     local wantBrowse = H.IsBrowsePageActive()
+    if wantBrowse and not finder:IsVisible() then
+        return
+    end
+    if InCombatLockdown() then
+        H.DeferAfterCombat("XiusLFG_SyncFinderSize", function()
+            H.SyncFinderSize()
+            H.LayoutPlaystyleFilter()
+        end)
+        return
+    end
     local w, h
     if wantBrowse then
         if resizingActive then
@@ -514,8 +558,8 @@ function H.SyncFinderSize()
         h = max(stockH, min(wantedH, maxH))
         sizingBrowse = true
     else
-        w = stockWidth
-        h = stockHeight
+        w = stockWidth or 384
+        h = stockHeight or 480
         sizingBrowse = false
     end
     if not w or not h then
@@ -1094,6 +1138,17 @@ function H.ShowListingContextMenu(row, ent)
         end)
         hideBtn:SetEnabled(Filters.CanHideListing(ent))
 
+        if not ent.hasSelf and target and ns.GuildIgnore and ns.GuildIgnore.GetPlayerGuild then
+            local guild = Fn.Text(ent.guildName) or ns.GuildIgnore.GetPlayerGuild(target)
+            if guild then
+                local ignoreGuildBtn = root:CreateButton("Ignore Guild (" .. guild .. ")", function()
+                    ns.GuildIgnore.Add(guild, "")
+                    Browse.Refresh()
+                end)
+                ignoreGuildBtn:SetEnabled(not ns.GuildIgnore.Get(guild))
+            end
+        end
+
         local whisperBtnMenu = root:CreateButton("Whisper", function()
             H.OpenListingWhisper(ent)
         end)
@@ -1382,28 +1437,20 @@ function H.RefreshGroupRoleFilterIcons(pane)
     end
 end
 
-function H.UpdatePlayerRoleText()
-    if not playerRoleDropDown then
+function H.TogglePlayerRoleFilter(key)
+    local char = Browse.CharSettings()
+    char.playerRoles = char.playerRoles or {}
+    char.playerRoles[key] = not char.playerRoles[key] and true or nil
+    Browse.Refresh()
+end
+
+function H.RefreshPlayerRoleFilterIcons(pane)
+    if not pane or not pane.playerRoleFilterButtons then
         return
     end
     local roles = Browse.CharSettings().playerRoles or {}
-    local count, single = 0, nil
-    for _, key in ipairs(ROLE_KEYS) do
-        if roles[key] == true then
-            count = count + 1
-            single = ROLE_LABELS[key]
-        end
-    end
-    local text = "All roles"
-    if count == 1 then
-        text = single
-    elseif count > 1 then
-        text = format("Roles (%d)", count)
-    end
-    if type(playerRoleDropDown.OverrideText) == "function" then
-        playerRoleDropDown:OverrideText(text)
-    elseif _G.UIDropDownMenu_SetText then
-        _G.UIDropDownMenu_SetText(playerRoleDropDown, text)
+    for _, btn in ipairs(pane.playerRoleFilterButtons) do
+        btn:SetFilterState(roles[btn.roleKey] == true and true or nil, false)
     end
 end
 
@@ -1456,86 +1503,46 @@ function H.BuildGroupSubFilters(bar, pane)
     H.RefreshGroupRoleFilterIcons(pane)
 end
 
-function H.BuildPlayerSubFilters(bar)
-    local lbl = Style.Label(bar, "Filter Role", "XiusLFGHeadingFont")
-    lbl:SetPoint("LEFT", 8, 0)
+function H.BuildPlayerSubFilters(bar, pane)
+    pane.playerRoleFilterButtons = {}
+    local row = CreateFrame("Frame", nil, bar)
+    row:SetPoint("CENTER")
+    row:SetHeight(32)
 
-    local ok, dd = pcall(CreateFrame, "DropdownButton", nil, bar, "WowStyle1DropdownTemplate")
-    if ok and dd and type(dd.SetupMenu) == "function" then
-        playerRoleDropDown = dd
-        dd:SetPoint("LEFT", lbl, "RIGHT", 8, 0)
-        dd:SetSize(130, 28)
-        if dd.Text then
-            dd.Text:SetFontObject(_G.XiusLFGHeadingFont or _G.GameFontNormal)
-            dd.Text:SetJustifyH("LEFT")
-            dd.Text:SetJustifyV("MIDDLE")
-            Style.HighlightTextOnHover(dd, dd.Text, _G.NORMAL_FONT_COLOR)
-        end
-        dd:SetupMenu(function(_, menu)
-            menu:CreateTitle("Player roles")
-            local allBtn = menu:CreateRadio("All roles", function()
-                local r = Browse.CharSettings().playerRoles or {}
-                return next(r) == nil
-            end, function()
-                Browse.CharSettings().playerRoles = {}
-                H.UpdatePlayerRoleText()
-                Browse.Refresh()
-            end)
-            if allBtn.SetResponse and _G.MenuResponse then
-                allBtn:SetResponse(_G.MenuResponse.Refresh)
-            end
-            menu:CreateDivider()
-            for _, key in ipairs(ROLE_KEYS) do
-                menu:CreateCheckbox(ROLE_LABELS[key], function(k)
-                    return (Browse.CharSettings().playerRoles or {})[k] == true
-                end, function(k)
-                    local char = Browse.CharSettings()
-                    char.playerRoles = char.playerRoles or {}
-                    char.playerRoles[k] = char.playerRoles[k] ~= true and true or nil
-                    H.UpdatePlayerRoleText()
-                    Browse.Refresh()
-                end, key)
+    local lbl = Style.Label(row, "Filter Role", "XiusLFGHeadingFont")
+    lbl:SetPoint("LEFT", row, "LEFT", 0, 0)
+    lbl:SetWordWrap(false)
+    local x = ceil(lbl:GetUnboundedStringWidth() or 68) + 12
+
+    for _, key in ipairs(ROLE_KEYS) do
+        local btn = Style.CreateFilterButton(row, 52, 32, false)
+        btn:SetPoint("LEFT", row, "LEFT", x, 0)
+        btn.roleKey = key
+        btn.icon = btn:CreateTexture(nil, "ARTWORK")
+        btn.icon:SetSize(24, 24)
+        btn.icon:SetPoint("CENTER")
+        Style.SetRoleGlyph(btn.icon, key, false)
+        btn:SetScript("OnClick", function(self)
+            if self:IsEnabled() then
+                H.TogglePlayerRoleFilter(key)
+                H.RefreshPlayerRoleFilterIcons(pane)
             end
         end)
-        H.AttachTooltip(dd, "Player roles", "Filters the player list only.")
-        H.UpdatePlayerRoleText()
-    else
-        if dd and dd.Hide then
-            dd:Hide()
-        end
-        playerRoleDropDown = CreateFrame("Frame", "XiusLFGPlayerRoleDropDown", bar, "UIDropDownMenuTemplate")
-        playerRoleDropDown:SetPoint("LEFT", lbl, "RIGHT", -8, -2)
-        _G.UIDropDownMenu_SetWidth(playerRoleDropDown, 115)
-        _G.UIDropDownMenu_Initialize(playerRoleDropDown, function(_, level)
-            if level ~= 1 then
-                return
-            end
-            local info = _G.UIDropDownMenu_CreateInfo()
-            info.text = "All roles"
-            info.func = function()
-                Browse.CharSettings().playerRoles = {}
-                H.UpdatePlayerRoleText()
-                Browse.Refresh()
-            end
-            _G.UIDropDownMenu_AddButton(info)
-            for _, key in ipairs(ROLE_KEYS) do
-                info = _G.UIDropDownMenu_CreateInfo()
-                info.text = ROLE_LABELS[key]
-                info.checked = (Browse.CharSettings().playerRoles or {})[key] == true
-                info.keepShownOnClick = true
-                info.isNotRadio = true
-                info.func = function(_, _, _, checked)
-                    local char = Browse.CharSettings()
-                    char.playerRoles = char.playerRoles or {}
-                    char.playerRoles[key] = checked and true or nil
-                    H.UpdatePlayerRoleText()
-                    Browse.Refresh()
-                end
-                _G.UIDropDownMenu_AddButton(info)
-            end
-        end)
-        H.UpdatePlayerRoleText()
+        H.AttachTooltip(btn, ROLE_LABELS[key], "Show players queued for any selected role. This filters players only.")
+        insert(pane.playerRoleFilterButtons, btn)
+        x = x + 60
     end
+
+    local totalW = x - 8
+    row:SetWidth(totalW)
+
+    bar:SetScript("OnSizeChanged", function(_, width)
+        width = width or bar:GetWidth()
+        if width and width > 0 and totalW > 0 then
+            row:SetScale(min(1, max(1, width - 16) / totalW))
+        end
+    end)
+    H.RefreshPlayerRoleFilterIcons(pane)
 end
 
 function H.MakeSortHeader(parent, kind, key, labelText, width, hint)
@@ -1714,7 +1721,7 @@ function H.CreateScrollPane(parent, kind)
     if kind == "group" then
         H.BuildGroupSubFilters(subFilter, pane)
     else
-        H.BuildPlayerSubFilters(subFilter)
+        H.BuildPlayerSubFilters(subFilter, pane)
     end
 
     local scroll, content, slider = Style.CreateMinimalScroll(pane, {
@@ -1840,6 +1847,9 @@ function H.UpdateClearButton()
         or (not Filters.AllPlaystylesSelected(playstyles))
         or (Filters.GetHiddenListingCount() > 0)
     clearBtn:SetShown(hasFilters)
+    if filterTray and filterTray.Relayout then
+        filterTray:Relayout(filterTray:GetWidth())
+    end
 end
 
 function H.UpdatePlaystyleText()
@@ -1887,7 +1897,9 @@ function H.ClearFilters()
     if maxLevelEdit then
         maxLevelEdit:SetText("")
     end
-    H.UpdatePlayerRoleText()
+    if playersPane then
+        H.RefreshPlayerRoleFilterIcons(playersPane)
+    end
     H.UpdatePlaystyleText()
     Browse.UpdateClassButtons()
     if groupsPane then
@@ -1907,9 +1919,22 @@ function H.SaveLevels()
 end
 
 function H.LayoutPlaystyleFilter()
-    if not playstyleDropDown or not mainFrame or InCombatLockdown() then
+    if not playstyleDropDown or not mainFrame then
         return
     end
+    local panelW = Fn.Num(mainFrame:GetWidth()) or 0
+    if panelW > 0 and panelW < 560 then
+        playstyleDropDown:Hide()
+        if InCombatLockdown() then
+            H.DeferAfterCombat("XiusLFG_LayoutPlaystyle", H.LayoutPlaystyleFilter)
+        end
+        return
+    end
+    if InCombatLockdown() then
+        H.DeferAfterCombat("XiusLFG_LayoutPlaystyle", H.LayoutPlaystyleFilter)
+        return
+    end
+    playstyleDropDown:Show()
     local browse = browseHost
     local activity = browse and browse.ActivityDropdown
     local refresh = browse and browse.RefreshButton
@@ -2172,13 +2197,45 @@ function H.BuildFilterTray(parent)
     end
 
     local function LayoutTray(_, width)
-        width = width or tray:GetWidth()
+        width = Fn.Num(width or tray:GetWidth())
         if not width or width <= 0 then
             return
         end
         local headingW = ceil(classLabel:GetUnboundedStringWidth() or 70) + 12
-        local rightSpace = clearBtn:GetWidth() + 20
         local fullClassW = headingW + #Filters.CLASS_ORDER * stride - gap
+        local clearShown = clearBtn:IsShown()
+
+        if width < 660 then
+            local btnScale = min(1, max(0.55, (width - 20) / fullClassW))
+            classBar:SetScale(btnScale)
+            classBar:SetSize(fullClassW, btnSize)
+            classBar:ClearAllPoints()
+            classBar:SetPoint("TOPLEFT", tray, "TOPLEFT", 10, -8)
+
+            for idx, classFile in ipairs(Filters.CLASS_ORDER) do
+                local btn = classButtons[classFile]
+                btn:ClearAllPoints()
+                btn:SetPoint("TOPLEFT", headingW + (idx - 1) * stride, 0)
+            end
+
+            local classRowH = ceil(btnSize * btnScale)
+            local row2Y = -(classRowH + 14)
+            local levelAvail = clearShown and (width - 28 - clearBtn:GetWidth() - SEARCH_CONTROL_GAP) or (width - 20)
+            H.LayoutLevelRow(levelAvail)
+            levelRow:ClearAllPoints()
+            levelRow:SetPoint("TOPLEFT", tray, "TOPLEFT", 10, row2Y)
+            clearBtn:ClearAllPoints()
+            clearBtn:SetPoint("TOPRIGHT", tray, "TOPRIGHT", -8, row2Y - (levelRow:GetHeight() - clearBtn:GetHeight()) / 2)
+
+            local nextH = classRowH + 14 + levelRow:GetHeight() + 8
+            if tray:GetHeight() ~= nextH then
+                tray:SetHeight(nextH)
+            end
+            return
+        end
+
+        classBar:SetScale(1)
+        local rightSpace = (clearShown and (clearBtn:GetWidth() + SEARCH_CONTROL_GAP) or 0) + 20
         H.LayoutLevelRow(width - 20 - fullClassW - rightSpace - SEARCH_CONTROL_GAP)
         rightSpace = rightSpace + levelRow:GetWidth() + SEARCH_CONTROL_GAP
 
@@ -2186,7 +2243,8 @@ function H.BuildFilterTray(parent)
         local cols = min(#Filters.CLASS_ORDER, max(1, floor((available + gap) / stride)))
         local barH = ceil(#Filters.CLASS_ORDER / cols) * stride - gap
         classBar:SetSize(headingW + cols * stride - gap, barH)
-        classBar:SetPoint("TOPLEFT", 10, -8)
+        classBar:ClearAllPoints()
+        classBar:SetPoint("TOPLEFT", tray, "TOPLEFT", 10, -8)
 
         for idx, classFile in ipairs(Filters.CLASS_ORDER) do
             local slot = idx - 1
@@ -2206,6 +2264,7 @@ function H.BuildFilterTray(parent)
         end
     end
 
+    tray.Relayout = LayoutTray
     tray:SetScript("OnSizeChanged", LayoutTray)
     LayoutTray(tray, tray:GetWidth())
     return tray
@@ -2281,13 +2340,24 @@ function H.LayoutBody(parent, tray)
         if not w or not h or w <= 0 or h <= 0 then
             return
         end
-        local paneW = (w - PANE_GAP) / 2
-        groupsPane:ClearAllPoints()
-        groupsPane:SetPoint("TOPLEFT", body, "TOPLEFT")
-        groupsPane:SetSize(paneW, h)
-        playersPane:ClearAllPoints()
-        playersPane:SetPoint("TOPLEFT", groupsPane, "TOPRIGHT", PANE_GAP, 0)
-        playersPane:SetSize(paneW, h)
+        if w < 640 then
+            local gH = max(60, floor((h - PANE_GAP) * 0.48))
+            local pH = max(60, h - gH - PANE_GAP)
+            groupsPane:ClearAllPoints()
+            groupsPane:SetPoint("TOPLEFT", body, "TOPLEFT")
+            groupsPane:SetSize(w, gH)
+            playersPane:ClearAllPoints()
+            playersPane:SetPoint("TOPLEFT", groupsPane, "BOTTOMLEFT", 0, -PANE_GAP)
+            playersPane:SetSize(w, pH)
+        else
+            local paneW = (w - PANE_GAP) / 2
+            groupsPane:ClearAllPoints()
+            groupsPane:SetPoint("TOPLEFT", body, "TOPLEFT")
+            groupsPane:SetSize(paneW, h)
+            playersPane:ClearAllPoints()
+            playersPane:SetPoint("TOPLEFT", groupsPane, "TOPRIGHT", PANE_GAP, 0)
+            playersPane:SetSize(paneW, h)
+        end
     end)
 end
 
@@ -2447,6 +2517,7 @@ function H.HideBrowseUI()
             headerBackground:Hide()
         end
         Browse.SyncSidePanels()
+        H.SyncFinderSize()
         H.DeferSyncFinderSize()
     end
 end
@@ -2485,18 +2556,35 @@ function H.TryAttach()
         end)
     end
 
-    local actDD = host.ActivityDropdown
-    if actDD and _G.hooksecurefunc then
-        if type(actDD.ValueSetSelected) == "function" then
-            _G.hooksecurefunc(actDD, "ValueSetSelected", function()
-                Browse.QueueRefresh()
-            end)
+    local function QueueFresh()
+        Listings.InvalidateAll()
+        Browse.QueueRefresh()
+    end
+
+    if _G.hooksecurefunc then
+        if type(host.UpdateResultList) == "function" then
+            _G.hooksecurefunc(host, "UpdateResultList", QueueFresh)
         end
-        if type(actDD.ValueReset) == "function" then
-            _G.hooksecurefunc(actDD, "ValueReset", function()
-                Browse.QueueRefresh()
-            end)
+        if type(host.UpdateResults) == "function" then
+            _G.hooksecurefunc(host, "UpdateResults", QueueFresh)
         end
+    end
+
+    local function HookDropdownRefresh(dd)
+        if dd and _G.hooksecurefunc then
+            if type(dd.ValueSetSelected) == "function" then
+                _G.hooksecurefunc(dd, "ValueSetSelected", QueueFresh)
+            end
+            if type(dd.ValueReset) == "function" then
+                _G.hooksecurefunc(dd, "ValueReset", QueueFresh)
+            end
+        end
+    end
+    HookDropdownRefresh(host.ActivityDropdown)
+    HookDropdownRefresh(host.CategoryDropdown)
+
+    if host.RefreshButton and host.RefreshButton.HookScript then
+        host.RefreshButton:HookScript("PostClick", QueueFresh)
     end
 
     if _G.Menu and type(_G.Menu.ModifyMenu) == "function" and host.OptionsButton then
@@ -2514,28 +2602,55 @@ function H.TryAttach()
         end)
     end
 
+    local function OnNonBrowseTab()
+        H.HideBrowseUI()
+        H.SyncFinderSize()
+        H.DeferSyncFinderSize()
+    end
+
     if listingFrame then
-        listingFrame:HookScript("OnShow", function()
-            H.HideBrowseUI()
-            H.DeferSyncFinderSize()
-        end)
+        listingFrame:HookScript("OnShow", OnNonBrowseTab)
     end
 
     local whoFrame = _G.LFGWhoListFrame
     if whoFrame then
-        whoFrame:HookScript("OnShow", function()
-            H.HideBrowseUI()
-            H.DeferSyncFinderSize()
-        end)
+        whoFrame:HookScript("OnShow", OnNonBrowseTab)
+    end
+
+    local function SyncActiveTab()
+        if H.IsBrowsePageActive() then
+            H.ShowBrowseUI()
+        else
+            OnNonBrowseTab()
+        end
+    end
+
+    if _G.hooksecurefunc then
+        if type(_G.LFGVanilla_ShowFrame) == "function" then
+            _G.hooksecurefunc("LFGVanilla_ShowFrame", SyncActiveTab)
+        end
+        if type(finder.UpdateTabs) == "function" then
+            _G.hooksecurefunc(finder, "UpdateTabs", SyncActiveTab)
+        elseif type(_G.LFGParentFrame_UpdateTabs) == "function" then
+            _G.hooksecurefunc("LFGParentFrame_UpdateTabs", SyncActiveTab)
+        end
     end
 
     finder:HookScript("OnShow", function()
         H.CaptureStockSize(finder)
         H.PersistDefaultSize(Browse.CharSettings())
-        H.DeferSyncFinderSize()
         if H.IsBrowsePageActive() then
             H.ShowBrowseUI()
+        else
+            H.HideBrowseUI()
+            H.SyncFinderSize()
         end
+        H.DeferSyncFinderSize()
+    end)
+
+    finder:HookScript("OnHide", function()
+        H.HideBrowseUI()
+        H.SyncFinderSize()
     end)
 
     return true
@@ -2649,7 +2764,9 @@ function Browse.Refresh(force)
     H.LayoutFooterButtons()
     Browse.UpdateClassButtons()
     H.UpdateClearButton()
-    H.UpdatePlayerRoleText()
+    if playersPane then
+        H.RefreshPlayerRoleFilterIcons(playersPane)
+    end
     H.UpdatePlaystyleText()
 
     if minLevelEdit and not minLevelEdit:HasFocus() then
@@ -2696,6 +2813,16 @@ function Browse.OnLoaded()
                 if not attached then
                     H.StartAttachWatcher()
                 end
+            end
+            return
+        end
+        if event == "PLAYER_REGEN_ENABLED" then
+            if eventFrame then
+                eventFrame:UnregisterEvent("PLAYER_REGEN_ENABLED")
+            end
+            for key, fn in pairs(combatDeferred) do
+                combatDeferred[key] = nil
+                pcall(fn)
             end
             return
         end
@@ -2792,4 +2919,134 @@ end
 
 function Browse.GetMainFrame()
     return mainFrame
+end
+
+local function AppendSelectedIDs(dst, seen, raw)
+    local num = Fn.Num(raw)
+    if num then
+        if num > 0 and num % 1 == 0 and not seen[num] then
+            seen[num] = true
+            dst[#dst + 1] = num
+        end
+        return
+    end
+    local tbl = Fn.Readable(raw, "table")
+    if not tbl then
+        return
+    end
+    if Fn.Num(tbl[1]) then
+        for i = 1, #tbl do
+            local id = Fn.Num(tbl[i])
+            if id and id > 0 and id % 1 == 0 and not seen[id] then
+                seen[id] = true
+                dst[#dst + 1] = id
+            end
+        end
+        return
+    end
+    for key, val in pairs(tbl) do
+        if Fn.Readable(val, "boolean") == true then
+            local id = Fn.Num(key)
+            if id and id > 0 and id % 1 == 0 and not seen[id] then
+                seen[id] = true
+                dst[#dst + 1] = id
+            end
+        end
+    end
+end
+
+function Browse.GetSelectedActivityIDs(entry)
+    local ids, seen = {}, {}
+    local dd = browseHost and browseHost.ActivityDropdown
+    if dd then
+        local methods = { "GetSelectedActivities", "GetSelectedValues", "GetValue" }
+        for i = 1, #methods do
+            local fn = dd[methods[i]]
+            if type(fn) == "function" then
+                local ok, val = pcall(fn, dd)
+                if ok then
+                    AppendSelectedIDs(ids, seen, val)
+                    if #ids > 0 then
+                        return ids
+                    end
+                end
+            end
+        end
+        local fields = { "selectedValues", "selectedActivities", "activityIDs" }
+        for i = 1, #fields do
+            AppendSelectedIDs(ids, seen, dd[fields[i]])
+            if #ids > 0 then
+                return ids
+            end
+        end
+        if type(dd.ValueIsSelected) == "function" and type(entry) == "table" then
+            local entryIDs = Fn.Readable(entry.activityIDs, "table")
+            if entryIDs then
+                for i = 1, #entryIDs do
+                    local id = Fn.Num(entryIDs[i])
+                    if id and id > 0 and id % 1 == 0 and not seen[id] then
+                        local ok, selected = pcall(dd.ValueIsSelected, dd, id)
+                        if ok and Fn.Readable(selected, "boolean") == true then
+                            seen[id] = true
+                            ids[#ids + 1] = id
+                        end
+                    end
+                end
+                if #ids > 0 then
+                    return ids
+                end
+            end
+        end
+    end
+    local lfg = _G.C_LFGList
+    if type(lfg) == "table" and type(lfg.GetAdvancedFilter) == "function" then
+        local adv = Fn.Readable(Fn.SafeCall(lfg.GetAdvancedFilter), "table")
+        if adv then
+            AppendSelectedIDs(ids, seen, adv.activities)
+        end
+    end
+    return ids
+end
+
+local function CountResults(fn)
+    if not (C_LFGList and type(fn) == "function") then
+        return 0
+    end
+    local a, b = Fn.SafeCall(fn)
+    local tbl = Fn.Readable(b, "table") or Fn.Readable(a, "table")
+    return tbl and #tbl or 0
+end
+
+function Browse.DebugStatus()
+    local hostResults = browseHost and Fn.Readable(browseHost.results, "table") or nil
+    local all = Listings.CollectSearchResults(hostResults)
+    local groups, players, hiddenGroups, hiddenPlayers = H.FilterListings(all)
+    local char = Browse.CharSettings()
+    local prepared = Filters.Prepare(char)
+    local shown = mainFrame and mainFrame:IsShown() and true or false
+    local restricted = Browse.ChatRestricted()
+    Fn.Print(format(
+        "attached=%s shown=%s cat=%s restricted=%s | host=%d filtered=%d raw=%d collected=%d -> groups=%d players=%d (hidden=%d/%d)",
+        tostring(attached and true or false),
+        tostring(shown),
+        tostring(H.GetBrowseCategory()),
+        tostring(restricted),
+        hostResults and #hostResults or 0,
+        CountResults(C_LFGList and C_LFGList.GetFilteredSearchResults),
+        CountResults(C_LFGList and C_LFGList.GetSearchResults),
+        #all,
+        #groups,
+        #players,
+        hiddenGroups,
+        hiddenPlayers
+    ))
+    Fn.Print(format(
+        "filters: lvl=%s-%s groupRoles=%s playerRoles=%s classes=%s allPlaystyles=%s",
+        tostring(prepared.minimum or "*"),
+        tostring(prepared.maximum or "*"),
+        tostring(prepared.groupRoles and true or false),
+        tostring(prepared.playerRoles and true or false),
+        tostring(prepared.includedClasses and true or false),
+        tostring(prepared.allPlaystyles and true or false)
+    ))
 end

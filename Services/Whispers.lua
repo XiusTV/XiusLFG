@@ -26,6 +26,8 @@ local UIParent = UIParent
 local frame
 local enabled = true
 local earlyQueue = {}
+local knownListingNames = {}
+local abs = math.abs
 
 local LFG_HINTS = {
     "lfg", "lfm", "lf1m", "lf2m", "lf3m", "lf4m", "lf5m",
@@ -56,6 +58,60 @@ local function ContactId(name)
         return nil
     end
     return "whisper:" .. lower(n)
+end
+
+local function StripRealmKey(name)
+    local n = NormalizeName(name)
+    if not n then
+        return nil
+    end
+    local short = gsub(n, "%-.*$", "")
+    if short == "" then
+        return nil
+    end
+    return "whisper:" .. lower(short)
+end
+
+function Whispers.ContactId(name)
+    return ContactId(name)
+end
+
+local function FindContact(idOrName, fallbackName)
+    local contacts = DB().contacts
+    if type(idOrName) == "string" and type(contacts[idOrName]) == "table" then
+        return contacts[idOrName]
+    end
+    if type(idOrName) == "string" then
+        local cid = ContactId(idOrName)
+        if cid and type(contacts[cid]) == "table" then
+            return contacts[cid]
+        end
+        local sk = StripRealmKey(idOrName)
+        if sk and type(contacts[sk]) == "table" then
+            return contacts[sk]
+        end
+    end
+    if type(fallbackName) == "string" then
+        local fid = ContactId(fallbackName)
+        if fid and type(contacts[fid]) == "table" then
+            return contacts[fid]
+        end
+        local fsk = StripRealmKey(fallbackName)
+        if fsk and type(contacts[fsk]) == "table" then
+            return contacts[fsk]
+        end
+    end
+    return nil
+end
+
+local function IsKnownListingSender(sender)
+    local n = NormalizeName(sender)
+    if not n then
+        return false
+    end
+    local low = lower(n)
+    local shortLow = lower(gsub(n, "%-.*$", ""))
+    return knownListingNames[low] == true or knownListingNames[shortLow] == true
 end
 
 local function EnsureContact(name)
@@ -142,37 +198,52 @@ end
 local function AppendMessage(contact, body, incoming)
     body = Fn.Text(body)
     if not contact or not body then
-        return
+        return false
     end
     contact.messages = contact.messages or {}
+    local isIn = incoming and true or false
+    local now = time()
+    local last = contact.messages[#contact.messages]
+    if last and last.incoming == isIn and last.body == body and abs(now - (Fn.Num(last.time) or 0)) <= 3 then
+        return false
+    end
     insert(contact.messages, {
         body = body,
-        incoming = incoming and true or false,
-        time = time(),
+        incoming = isIn,
+        time = now,
     })
     while #contact.messages > 40 do
         table.remove(contact.messages, 1)
     end
     contact.comment = body
-    contact.order = time()
-    contact.incoming = incoming and true or false
+    contact.order = now
+    contact.incoming = isIn
+    return true
 end
 
 local function SaveWhisper(sender, body, incoming)
-    local id = ContactId(sender)
-    local existing = id and DB().contacts[id]
+    if incoming and ns.GuildIgnore and ns.GuildIgnore.HandleWhisper then
+        if ns.GuildIgnore.HandleWhisper(sender, body) then
+            return
+        end
+    end
+    local existing = FindContact(sender)
     local looks = MessageLooksLFG(body)
-    if not looks and type(existing) ~= "table" then
+    local isListed = IsKnownListingSender(sender)
+    local isViewing = ns.Details and ns.Details.IsViewingName and ns.Details.IsViewingName(sender)
+    if not looks and type(existing) ~= "table" and not isListed and not isViewing then
         return
     end
-    local contact = EnsureContact(sender)
+    local contact = existing or EnsureContact(sender)
     if not contact then
         return
     end
     contact.listCleared = false
-    AppendMessage(contact, body, incoming)
+    if not AppendMessage(contact, body, incoming) then
+        return
+    end
+    contact.isLFG = true
     if looks then
-        contact.isLFG = true
         local act = InferActivity(body)
         if act then
             contact.activity = act
@@ -185,10 +256,14 @@ local function SaveWhisper(sender, body, incoming)
     if ns.Browse and ns.Browse.Refresh then
         ns.Browse.Refresh()
     end
+    Whispers.RefreshListIfShown()
+    if ns.Details and ns.Details.OnWhisperUpdated then
+        ns.Details.OnWhisperUpdated(contact.id, contact.name)
+    end
 end
 
 function Whispers.RecordOutgoing(target, body, entry)
-    local contact = EnsureContact(target)
+    local contact = FindContact(target) or EnsureContact(target)
     if not contact then
         return
     end
@@ -214,6 +289,10 @@ function Whispers.RecordOutgoing(target, body, entry)
     end
     if ns.Browse and ns.Browse.Refresh then
         ns.Browse.Refresh("whispers")
+    end
+    Whispers.RefreshListIfShown()
+    if ns.Details and ns.Details.OnWhisperUpdated then
+        ns.Details.OnWhisperUpdated(contact.id, contact.name)
     end
 end
 
@@ -257,9 +336,8 @@ local function OnChat(event, ...)
     SaveWhisper(name, body, incoming)
 end
 
-function Whispers.GetMessages(id, includePending)
-    local contacts = DB().contacts
-    local c = contacts[id]
+function Whispers.GetMessages(id, nameFallback)
+    local c = FindContact(id, nameFallback)
     if type(c) ~= "table" then
         return {}
     end
@@ -282,15 +360,16 @@ function Whispers.GetUnreadCount()
     return total
 end
 
-function Whispers.MarkRead(id)
-    local c = DB().contacts[id]
-    if type(c) ~= "table" then
+function Whispers.MarkRead(id, nameFallback)
+    local c = FindContact(id, nameFallback)
+    if type(c) ~= "table" or (Fn.Num(c.unread) or 0) == 0 then
         return
     end
     c.unread = 0
     if ns.Browse and ns.Browse.Refresh then
         ns.Browse.Refresh()
     end
+    Whispers.RefreshListIfShown()
 end
 
 function Whispers.Delete(id)
@@ -339,7 +418,7 @@ local function ContactToEntry(c, order)
         playstyleID = c.playstyleID,
         newPlayerFriendly = c.newPlayerFriendly,
         isDelisted = c.isDelisted and true or false,
-        order = order,
+        order = Fn.Num(c.order) or order,
         conversationID = c.id,
     }
 end
@@ -379,16 +458,26 @@ function Whispers.SyncListings(listings)
     if not listings then
         return
     end
+    for k in pairs(knownListingNames) do
+        knownListingNames[k] = nil
+    end
     local byName = {}
     for _, entry in ipairs(listings) do
-        local name = entry and Fn.Text(entry.name)
+        local name = entry and (Fn.Text(entry.name) or (entry.leader and Fn.Text(entry.leader.name)))
         if name then
-            byName[lower(name)] = entry
+            local norm = NormalizeName(name) or name
+            local low = lower(norm)
+            local shortLow = lower(gsub(norm, "%-.*$", ""))
+            knownListingNames[low] = true
+            knownListingNames[shortLow] = true
+            byName[low] = entry
+            byName[shortLow] = entry
         end
     end
     for _, c in pairs(DB().contacts) do
         if type(c) == "table" and Fn.Text(c.name) then
-            local match = byName[lower(c.name)]
+            local norm = NormalizeName(c.name) or c.name
+            local match = byName[lower(norm)] or byName[lower(gsub(norm, "%-.*$", ""))]
             if match then
                 c.groupListing = match
                 local note = ns.Filters and ns.Filters.GetListingNote and ns.Filters.GetListingNote(match)
@@ -753,4 +842,387 @@ function Whispers.OnLoaded()
         end)
     end
     Whispers.ApplySettings()
+end
+
+---------------------------------------------------------------------------
+-- Guild blacklist, passive guild cache, and invite-request auto-reply
+---------------------------------------------------------------------------
+
+local GuildIgnore = ns.GuildIgnore or {}
+ns.GuildIgnore = GuildIgnore
+
+local Const = ns.Const
+local next = next
+local gmatch = string.gmatch
+
+local REPLY_COOLDOWN = 60
+local MAX_CACHED_PLAYERS = 2000
+
+local INVITE_REQUEST_PATTERNS = {
+    "^inv$",
+    "^inv[%s%p]",
+    "invite me",
+    "inv me",
+    "can i join",
+    "may i join",
+    "group up",
+    "any room",
+    "got room",
+    "spot for",
+    "take me",
+    "need a?n? ?inv",
+    "please inv",
+    "pls inv",
+    "plz inv",
+}
+
+local playerGuilds = {}
+local playerGuildCount = 0
+local lastReplyAt = {}
+local guildEventFrame
+
+local function TrimGuild(s)
+    s = gsub(s, "^%s+", "")
+    s = gsub(s, "%s+$", "")
+    return s
+end
+
+local function NormalizeGuild(raw)
+    local s = Fn.Text(raw)
+    if not s then
+        return nil, nil
+    end
+    s = TrimGuild(s)
+    s = gsub(s, "^<+", "")
+    s = gsub(s, ">+$", "")
+    s = TrimGuild(s)
+    if s == "" then
+        return nil, nil
+    end
+    return lower(s), s
+end
+
+local function GuildStore()
+    local opts = Fn.OptionsDB()
+    if type(opts.ignoredGuilds) ~= "table" then
+        opts.ignoredGuilds = {}
+    end
+    return opts.ignoredGuilds
+end
+
+local function NormalizeGuildEntry(key, raw)
+    if type(raw) == "table" then
+        local normKey, display = NormalizeGuild(raw.name or key)
+        if not normKey then
+            return nil
+        end
+        local reason = Fn.Text(raw.reason)
+        reason = reason and TrimGuild(reason) or ""
+        return { key = normKey, name = display, reason = reason }
+    elseif type(raw) == "string" then
+        local normKey, display = NormalizeGuild(key)
+        if not normKey then
+            return nil
+        end
+        return { key = normKey, name = display, reason = TrimGuild(raw) }
+    end
+    return nil
+end
+
+function GuildIgnore.HasAny()
+    return next(GuildStore()) ~= nil
+end
+
+function GuildIgnore.Get(nameOrKey)
+    local key = NormalizeGuild(nameOrKey)
+    if not key then
+        return nil
+    end
+    local store = GuildStore()
+    local raw = store[key]
+    if raw == nil then
+        return nil
+    end
+    return NormalizeGuildEntry(key, raw)
+end
+
+function GuildIgnore.List()
+    local out = {}
+    for key, raw in pairs(GuildStore()) do
+        local rec = NormalizeGuildEntry(key, raw)
+        if rec then
+            insert(out, rec)
+        end
+    end
+    sort(out, function(a, b)
+        return a.key < b.key
+    end)
+    return out
+end
+
+function GuildIgnore.Add(guildName, reason)
+    local key, display = NormalizeGuild(guildName)
+    if not key then
+        return false, "Enter a valid guild name."
+    end
+    local cleanReason = Fn.Text(reason)
+    cleanReason = cleanReason and TrimGuild(cleanReason) or ""
+    local store = GuildStore()
+    store[key] = {
+        name = display,
+        reason = cleanReason,
+    }
+    if Fn.ApplyLive then
+        Fn.ApplyLive()
+    end
+    return true, display
+end
+
+function GuildIgnore.Remove(nameOrKey)
+    local key = NormalizeGuild(nameOrKey)
+    if not key then
+        return false
+    end
+    local store = GuildStore()
+    if store[key] == nil then
+        return false
+    end
+    store[key] = nil
+    if Fn.ApplyLive then
+        Fn.ApplyLive()
+    end
+    return true
+end
+
+local function GuildPlayerKeys(name)
+    local n = NormalizeName(name)
+    if not n then
+        return nil, nil
+    end
+    local low = lower(n)
+    local shortLow = lower(gsub(n, "%-.*$", ""))
+    return low, shortLow
+end
+
+function GuildIgnore.CachePlayerGuild(playerName, guildName)
+    local low, shortLow = GuildPlayerKeys(playerName)
+    local _, guild = NormalizeGuild(guildName)
+    if not low or not guild then
+        return
+    end
+    if playerGuildCount >= MAX_CACHED_PLAYERS and not playerGuilds[low] then
+        playerGuilds = {}
+        playerGuildCount = 0
+    end
+    if not playerGuilds[low] then
+        playerGuildCount = playerGuildCount + 1
+    end
+    playerGuilds[low] = guild
+    if shortLow and shortLow ~= low then
+        playerGuilds[shortLow] = guild
+    end
+end
+
+function GuildIgnore.GetPlayerGuild(playerName)
+    local low, shortLow = GuildPlayerKeys(playerName)
+    if not low then
+        return nil
+    end
+    return playerGuilds[low] or (shortLow and playerGuilds[shortLow]) or nil
+end
+
+local function CacheUnitGuild(unit)
+    if type(_G.UnitIsPlayer) ~= "function" or type(_G.UnitName) ~= "function" or type(_G.GetGuildInfo) ~= "function" then
+        return
+    end
+    local isPlayer = Fn.Readable(Fn.SafeCall(_G.UnitIsPlayer, unit), "boolean")
+    if isPlayer ~= true then
+        return
+    end
+    local name, realm = Fn.SafeCall(_G.UnitName, unit)
+    name = Fn.Text(name)
+    if not name then
+        return
+    end
+    realm = Fn.Text(realm)
+    if realm then
+        name = name .. "-" .. realm
+    end
+    local guildName = Fn.Text(Fn.SafeCall(_G.GetGuildInfo, unit))
+    if guildName then
+        GuildIgnore.CachePlayerGuild(name, guildName)
+    end
+end
+
+local function CacheWhoResults()
+    local fl = _G.C_FriendList
+    if type(fl) ~= "table" or type(fl.GetNumWhoResults) ~= "function" or type(fl.GetWhoInfo) ~= "function" then
+        return
+    end
+    local count = Fn.Num(Fn.SafeCall(fl.GetNumWhoResults))
+    if not count or count <= 0 then
+        return
+    end
+    for i = 1, count do
+        local info = Fn.Readable(Fn.SafeCall(fl.GetWhoInfo, i), "table")
+        if info then
+            local fullName = Fn.Text(info.fullName)
+            local guildName = Fn.Text(info.fullGuildName)
+            if fullName and guildName then
+                GuildIgnore.CachePlayerGuild(fullName, guildName)
+            end
+        end
+    end
+end
+
+local function CacheGroupRoster()
+    for i = 1, 4 do
+        CacheUnitGuild("party" .. i)
+    end
+    for i = 1, 40 do
+        CacheUnitGuild("raid" .. i)
+    end
+end
+
+function GuildIgnore.MatchText(text)
+    if not GuildIgnore.HasAny() then
+        return nil
+    end
+    text = Fn.Text(text)
+    if not text then
+        return nil
+    end
+    for tag in gmatch(text, "<([^<>]+)>") do
+        local rec = GuildIgnore.Get(tag)
+        if rec then
+            return rec
+        end
+    end
+    return nil
+end
+
+function GuildIgnore.MatchPlayer(playerName, text)
+    if not GuildIgnore.HasAny() then
+        return nil
+    end
+    local guild = GuildIgnore.GetPlayerGuild(playerName)
+    if guild then
+        local rec = GuildIgnore.Get(guild)
+        if rec then
+            return rec
+        end
+    end
+    return GuildIgnore.MatchText(text)
+end
+
+function GuildIgnore.MatchListing(entry)
+    if not GuildIgnore.HasAny() or type(entry) ~= "table" or entry.hasSelf then
+        return nil
+    end
+    local rec = GuildIgnore.Get(entry.guildName)
+    if rec then
+        return rec
+    end
+    if type(entry.leader) == "table" then
+        rec = GuildIgnore.Get(entry.leader.guildName) or GuildIgnore.MatchPlayer(entry.leader.name)
+        if rec then
+            return rec
+        end
+    end
+    rec = GuildIgnore.MatchPlayer(entry.name)
+    if rec then
+        return rec
+    end
+    if type(entry.members) == "table" then
+        for i = 1, #entry.members do
+            local m = entry.members[i]
+            if type(m) == "table" then
+                rec = GuildIgnore.Get(m.guildName) or GuildIgnore.MatchPlayer(m.name)
+                if rec then
+                    return rec
+                end
+            end
+        end
+    end
+    return GuildIgnore.MatchText(entry.title) or GuildIgnore.MatchText(entry.comment)
+end
+
+function GuildIgnore.IsInviteRequest(text)
+    text = lower(Fn.Text(text) or "")
+    if text == "" then
+        return false
+    end
+    local padded = " " .. text .. " "
+    if find(padded, "[^%a]inv[^%a]") or find(padded, "[^%a]invite[^%a]") then
+        return true
+    end
+    for i = 1, #INVITE_REQUEST_PATTERNS do
+        if find(text, INVITE_REQUEST_PATTERNS[i]) then
+            return true
+        end
+    end
+    return false
+end
+
+function GuildIgnore.BuildReply(record)
+    if type(record) ~= "table" then
+        return nil
+    end
+    local opts = Fn.OptionsDB()
+    local tpl = Fn.Text(opts.blacklistTemplate) or Const.DEFAULT_BLACKLIST_WHISPER
+    local guild = Fn.Text(record.name) or "your guild"
+    local reason = Fn.Text(record.reason) or Const.DEFAULT_BLACKLIST_REASON
+    local out = gsub(tpl, "%[guild%]", function()
+        return guild
+    end)
+    out = gsub(out, "%[reason%]", function()
+        return reason
+    end)
+    return out
+end
+
+function GuildIgnore.HandleWhisper(sender, body)
+    if not GuildIgnore.HasAny() then
+        return nil
+    end
+    local rec = GuildIgnore.MatchPlayer(sender, body)
+    if not rec then
+        return nil
+    end
+    if Fn.IsFeatureEnabled("guildIgnoreReply") and GuildIgnore.IsInviteRequest(body) then
+        local key = GuildPlayerKeys(sender)
+        local now = time()
+        if key and (not lastReplyAt[key] or (now - lastReplyAt[key]) >= REPLY_COOLDOWN) then
+            local reply = GuildIgnore.BuildReply(rec)
+            if reply and ns.Requests and type(ns.Requests.SendWhisper) == "function" then
+                if ns.Requests.SendWhisper(sender, reply) then
+                    lastReplyAt[key] = now
+                    Fn.Print(format("Auto-replied to %s <%s>.", NormalizeName(sender) or sender, rec.name))
+                end
+            end
+        end
+    end
+    return rec
+end
+
+function GuildIgnore.OnLoaded()
+    GuildStore()
+    if not guildEventFrame then
+        guildEventFrame = CreateFrame("Frame")
+        guildEventFrame:RegisterEvent("WHO_LIST_UPDATE")
+        guildEventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
+        guildEventFrame:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+        guildEventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+        guildEventFrame:SetScript("OnEvent", function(_, event)
+            if event == "WHO_LIST_UPDATE" then
+                CacheWhoResults()
+            elseif event == "PLAYER_TARGET_CHANGED" then
+                CacheUnitGuild("target")
+            elseif event == "UPDATE_MOUSEOVER_UNIT" then
+                CacheUnitGuild("mouseover")
+            elseif event == "GROUP_ROSTER_UPDATE" then
+                CacheGroupRoster()
+            end
+        end)
+    end
 end

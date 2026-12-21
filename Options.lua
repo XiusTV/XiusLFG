@@ -70,11 +70,29 @@ local function Apply()
     end
 end
 
-local function RefreshPage()
+local function RefreshPage(subTab)
     local Lib = SettingsLib()
     local function Go()
         if Lib and Lib.ShowPage and Lib.page == "LFG" and Lib.frame and Lib.frame:IsShown() then
-            Lib:ShowPage("LFG", true)
+            local spec = Lib.modules and Lib.modules["LFG"]
+            local targetTab = subTab or (spec and spec.activeSubTab) or "features"
+            local scroll = Lib.scroll
+            local savedScroll = scroll and scroll.GetVerticalScroll and scroll:GetVerticalScroll() or nil
+            if Lib.pageCache and Lib.pageCache["LFG"] then
+                local stale = Lib.pageCache["LFG"]
+                if stale.Hide then
+                    stale:Hide()
+                end
+                if stale.SetParent then
+                    stale:SetParent(nil)
+                end
+                Lib.pageCache["LFG"] = nil
+            end
+            Lib:ShowPage("LFG", targetTab)
+            if savedScroll and scroll and scroll.SetVerticalScroll then
+                local maxScroll = (scroll.GetVerticalScrollRange and scroll:GetVerticalScrollRange()) or savedScroll
+                scroll:SetVerticalScroll(math.max(0, math.min(maxScroll, savedScroll)))
+            end
         elseif Lib and Lib.RefreshPage then
             Lib:RefreshPage()
         end
@@ -284,6 +302,176 @@ local function AddTemplateBox(api, label, tip, get, set)
     return row
 end
 
+local function CreateInputBox(parent, width, height, maxLetters, placeholder)
+    local boxFrame = CreateFrame("Frame", nil, parent)
+    boxFrame:SetSize(width, height)
+    boxFrame:EnableMouse(true)
+
+    local border = boxFrame:CreateTexture(nil, "BACKGROUND")
+    border:SetAllPoints()
+    border:SetColorTexture(0.44, 0.33, 0.21, 1)
+
+    local fill = boxFrame:CreateTexture(nil, "BORDER")
+    fill:SetPoint("TOPLEFT", 1, -1)
+    fill:SetPoint("BOTTOMRIGHT", -1, 1)
+    fill:SetColorTexture(0.032, 0.025, 0.020, 1)
+
+    local edit = CreateFrame("EditBox", nil, boxFrame)
+    edit:SetPoint("TOPLEFT", 6, -2)
+    edit:SetPoint("BOTTOMRIGHT", -6, 2)
+    edit:SetFontObject(_G.GameFontHighlightSmall)
+    edit:SetTextColor(0.95, 0.93, 0.88)
+    edit:SetAutoFocus(false)
+    edit:SetMaxLetters(maxLetters or 80)
+
+    local hint = boxFrame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hint:SetPoint("LEFT", 7, 0)
+    hint:SetPoint("RIGHT", -6, 0)
+    hint:SetJustifyH("LEFT")
+    hint:SetText(placeholder or "")
+
+    local function SyncHint()
+        hint:SetShown((edit:GetText() or "") == "" and not edit:HasFocus())
+    end
+    edit:SetScript("OnTextChanged", SyncHint)
+    edit:SetScript("OnEditFocusGained", function()
+        border:SetColorTexture(0.85, 0.68, 0.32, 1)
+        SyncHint()
+    end)
+    edit:SetScript("OnEditFocusLost", function()
+        border:SetColorTexture(0.44, 0.33, 0.21, 1)
+        SyncHint()
+    end)
+    edit:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+    end)
+    boxFrame:SetScript("OnMouseDown", function(_, btn)
+        if btn == "LeftButton" then
+            edit:SetFocus()
+        end
+    end)
+    SyncHint()
+    return boxFrame, edit
+end
+
+local function AddGuildIgnoreControls(api)
+    local GuildIgnore = ns.GuildIgnore
+    if not GuildIgnore
+        or type(GuildIgnore.Add) ~= "function"
+        or type(GuildIgnore.Remove) ~= "function"
+        or type(GuildIgnore.List) ~= "function"
+        or type(api.Gap) ~= "function" then
+        api:AddNote("Guild blacklist unavailable. Restart WoW to finish loading.")
+        return
+    end
+    local addRow = api:Gap(42)
+    addRow.searchText = "guild ignore blacklist add reason"
+
+    local guildBox, guildEdit = CreateInputBox(addRow, 150, 24, 48, "Guild name")
+    guildBox:SetPoint("LEFT", addRow, "LEFT", 16, 0)
+
+    local reasonBox, reasonEdit = CreateInputBox(addRow, 210, 24, 140, "Blacklist reason")
+    reasonBox:SetPoint("LEFT", guildBox, "RIGHT", 8, 0)
+
+    local addBtn = ns.Style and ns.Style.CreateBurgundyButton
+        and ns.Style.CreateBurgundyButton(addRow, "Add")
+        or CreateFrame("Button", nil, addRow, "UIPanelButtonTemplate")
+    addBtn:SetSize(60, 24)
+    addBtn:SetPoint("RIGHT", addRow, "RIGHT", -16, 0)
+    if not (ns.Style and ns.Style.CreateBurgundyButton) then
+        addBtn:SetText("Add")
+    end
+
+    local function SyncWidths()
+        local w = addRow:GetWidth()
+        if not w or w <= 0 then
+            return
+        end
+        local avail = math.max(160, w - 32 - 60 - 16)
+        local gw = math.max(100, math.min(180, math.floor(avail * 0.38)))
+        guildBox:SetWidth(gw)
+        reasonBox:SetWidth(math.max(80, avail - gw))
+    end
+    addRow:SetScript("OnSizeChanged", SyncWidths)
+    addRow:SetScript("OnShow", SyncWidths)
+    SyncWidths()
+
+    local function Submit()
+        local ok, result = GuildIgnore.Add(guildEdit:GetText(), reasonEdit:GetText())
+        if not ok then
+            Fn.Print(result or "Enter a guild name.")
+            return
+        end
+        guildEdit:SetText("")
+        reasonEdit:SetText("")
+        guildEdit:ClearFocus()
+        reasonEdit:ClearFocus()
+        RefreshPage("whispers")
+    end
+
+    guildEdit:SetScript("OnEnterPressed", function()
+        reasonEdit:SetFocus()
+    end)
+    reasonEdit:SetScript("OnEnterPressed", Submit)
+    addBtn:SetScript("OnClick", Submit)
+
+    local div = addRow:CreateTexture(nil, "ARTWORK")
+    div:SetPoint("BOTTOMLEFT", addRow, "BOTTOMLEFT", 16, 1)
+    div:SetPoint("BOTTOMRIGHT", addRow, "BOTTOMRIGHT", -16, 1)
+    div:SetHeight(1)
+    div:SetColorTexture(0.35, 0.28, 0.16, 0.35)
+
+    local entries = GuildIgnore.List()
+    if #entries == 0 then
+        api:AddNote("No blacklisted guilds.")
+        return
+    end
+    for _, rec in ipairs(entries) do
+        local row = api:Gap(28)
+        row.searchText = string.lower("guild blacklist ignore " .. rec.name .. " " .. (rec.reason or ""))
+
+        local nameText = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        nameText:SetPoint("LEFT", row, "LEFT", 16, 0)
+        nameText:SetWidth(150)
+        nameText:SetJustifyH("LEFT")
+        nameText:SetWordWrap(false)
+        nameText:SetText("<" .. rec.name .. ">")
+
+        local reasonText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        reasonText:SetPoint("LEFT", nameText, "RIGHT", 8, 0)
+        reasonText:SetPoint("RIGHT", row, "RIGHT", -88, 0)
+        reasonText:SetJustifyH("LEFT")
+        reasonText:SetWordWrap(false)
+        if rec.reason ~= "" then
+            reasonText:SetTextColor(0.86, 0.84, 0.78)
+            reasonText:SetText(rec.reason)
+        else
+            reasonText:SetTextColor(0.60, 0.58, 0.54)
+            reasonText:SetText(Const.DEFAULT_BLACKLIST_REASON)
+        end
+
+        local removeBtn = ns.Style and ns.Style.CreateDarkButton
+            and ns.Style.CreateDarkButton(row, "Remove", "GameFontNormalSmall")
+            or CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        removeBtn:SetSize(64, 20)
+        removeBtn:SetPoint("RIGHT", row, "RIGHT", -16, 0)
+        if not (ns.Style and ns.Style.CreateDarkButton) then
+            removeBtn:SetText("Remove")
+        end
+        local key = rec.key
+        removeBtn:SetScript("OnClick", function()
+            GuildIgnore.Remove(key)
+            RefreshPage("whispers")
+        end)
+
+        local rdiv = row:CreateTexture(nil, "ARTWORK")
+        rdiv:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 16, 1)
+        rdiv:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -16, 1)
+        rdiv:SetHeight(1)
+        rdiv:SetColorTexture(0.35, 0.28, 0.16, 0.22)
+    end
+end
+
 local function BuildWhispersTab(api, db)
     api:AddNote(TOKEN_HELP)
     AddTemplateBox(
@@ -311,6 +499,29 @@ local function BuildWhispersTab(api, db)
             Apply()
         end
     )
+
+    api:AddSection("Guild Blacklist")
+    api:AddCheckbox("Auto-reply when blacklisted guild requests invite", function()
+        return Fn.IsFeatureEnabled("guildIgnoreReply")
+    end, function(value)
+        Fn.SetFeature("guildIgnoreReply", value)
+        Apply()
+    end)
+
+    AddTemplateBox(
+        api,
+        "Blacklist reply template",
+        "Tokens: [guild] [reason]. Checks /who, target, mouseover, and <Guild> tags.",
+        function()
+            return db.blacklistTemplate or Const.DEFAULT_BLACKLIST_WHISPER
+        end,
+        function(value)
+            db.blacklistTemplate = value
+            Apply()
+        end
+    )
+
+    AddGuildIgnoreControls(api)
 end
 
 function Options.Setup()
@@ -329,6 +540,7 @@ function Options.Setup()
         order = 45,
         slashCommands = { "/xlfg", "/xiuslfg" },
         hidePageTitle = true,
+        noCache = true,
         activeSubTab = "features",
         subTabs = SUB_TABS,
         defaults = Const.DEFAULTS,
