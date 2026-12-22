@@ -603,6 +603,9 @@ local function EnsureResizeHandle(f)
     if resizeHandle then
         return resizeHandle
     end
+    if not f then
+        return nil
+    end
     local h = CreateFrame("Frame", nil, f)
     h:SetPoint("BOTTOMRIGHT", 3, -3)
     h:SetSize(16, 16)
@@ -916,6 +919,9 @@ function Details.ApplySettings()
 end
 
 local function PopulatePanel(f, entry, scrollToBottom)
+    if not f or not entry then
+        return
+    end
     local name = Fn.Text(entry.name) or (entry.leader and Fn.Text(entry.leader.name)) or Const.TITLE
     local classFile = entry.class or (entry.leader and entry.leader.class)
     local prefix = entry.isGroup and LEADER_CROWN or ""

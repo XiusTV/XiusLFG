@@ -585,7 +585,7 @@ function Style.CreateRoleBadge(parent, size)
         local glyphSize = color and max(8, size - 6) or size
         glyph:SetSize(glyphSize, glyphSize)
 
-        if color then
+        if color and key then
             local classAtlas = "groupfinder-icon-class-color-" .. lower(key)
             if Style.HasAtlas(classAtlas) then
                 circle:SetAtlas(classAtlas, false, "TRILINEAR")
@@ -825,11 +825,18 @@ function Style.CreateMinimalScroll(parent, opts)
             return
         end
         local value = slider:GetValue()
+        if type(value) ~= "number" or type(wheelTarget) ~= "number" then
+            StopWheel()
+            return
+        end
         local fraction = min(1, elapsed * wheelSpeed)
         local nextVal = value + (wheelTarget - value) * fraction
         if fraction == 1 or abs(wheelTarget - nextVal) < 0.5 then
             nextVal = wheelTarget
             StopWheel()
+        end
+        if type(nextVal) ~= "number" then
+            return
         end
         applyingWheel = true
         slider:SetValue(nextVal)

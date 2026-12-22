@@ -116,6 +116,9 @@ end
 
 local function Compare(sourceZones, target)
     local best, sameContinent, otherContinent
+    if type(target) ~= "table" or type(target.zones) ~= "table" then
+        return Result("unknown", target, nil)
+    end
     for zoneID in pairs(sourceZones) do
         for entranceID in pairs(target.zones) do
             if entranceID == zoneID then

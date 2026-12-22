@@ -139,6 +139,18 @@ local function EnsureContact(name)
             incoming = true,
             order = time(),
         }
+        local count, oldestId, oldestOrder = 0, nil, nil
+        for k, v in pairs(contacts) do
+            count = count + 1
+            local ord = (type(v) == "table" and tonumber(v.order)) or 0
+            if oldestOrder == nil or ord < oldestOrder then
+                oldestOrder = ord
+                oldestId = k
+            end
+        end
+        if count >= 150 and oldestId ~= nil then
+            contacts[oldestId] = nil
+        end
         contacts[id] = c
     elseif not c.name then
         c.name = NormalizeName(name)
@@ -362,7 +374,10 @@ end
 
 function Whispers.MarkRead(id, nameFallback)
     local c = FindContact(id, nameFallback)
-    if type(c) ~= "table" or (Fn.Num(c.unread) or 0) == 0 then
+    if type(c) ~= "table" then
+        return
+    end
+    if (Fn.Num(c.unread) or 0) == 0 then
         return
     end
     c.unread = 0
@@ -1196,6 +1211,17 @@ function GuildIgnore.HandleWhisper(sender, body)
             local reply = GuildIgnore.BuildReply(rec)
             if reply and ns.Requests and type(ns.Requests.SendWhisper) == "function" then
                 if ns.Requests.SendWhisper(sender, reply) then
+                    local rc = 0
+                    for k, t in pairs(lastReplyAt) do
+                        if (now - t) >= REPLY_COOLDOWN then
+                            lastReplyAt[k] = nil
+                        else
+                            rc = rc + 1
+                        end
+                    end
+                    if rc >= 128 then
+                        wipe(lastReplyAt)
+                    end
                     lastReplyAt[key] = now
                     Fn.Print(format("Auto-replied to %s <%s>.", NormalizeName(sender) or sender, rec.name))
                 end
@@ -1212,8 +1238,22 @@ function GuildIgnore.OnLoaded()
         guildEventFrame:RegisterEvent("WHO_LIST_UPDATE")
         guildEventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
         guildEventFrame:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
-        guildEventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+        local core = _G.XiusCore or _G.XiusUI
+        if type(core) == "table" and type(core.RegisterCallback) == "function" then
+            core:RegisterCallback("XIUS_ROSTER_UPDATED", guildEventFrame, function()
+                local store = GuildStore()
+                if store and type(store.guilds) == "table" and next(store.guilds) ~= nil then
+                    CacheGroupRoster()
+                end
+            end)
+        else
+            guildEventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+        end
         guildEventFrame:SetScript("OnEvent", function(_, event)
+            local store = GuildStore()
+            if not (store and type(store.guilds) == "table" and next(store.guilds) ~= nil) then
+                return
+            end
             if event == "WHO_LIST_UPDATE" then
                 CacheWhoResults()
             elseif event == "PLAYER_TARGET_CHANGED" then

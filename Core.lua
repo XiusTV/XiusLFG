@@ -393,6 +393,10 @@ boot:SetScript("OnEvent", function(self, event, name)
         end
     elseif event == "PLAYER_LOGIN" then
         Fn.RegisterWithCore()
+        self:UnregisterEvent("PLAYER_LOGIN")
+        if State.loaded and State.coreRegistered then
+            self:UnregisterEvent("ADDON_LOADED")
+        end
         if ns.Browse.OnLogin then
             ns.Browse.OnLogin()
         end

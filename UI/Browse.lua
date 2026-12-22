@@ -816,12 +816,15 @@ function H.BuildGroupRoleList(entry)
     local membersByRole = { TANK = {}, HEALER = {}, DAMAGER = {} }
     local unreported = entry.numMembers or #(entry.members or {})
     for _, key in ipairs(ROLE_KEYS) do
-        for _, m in ipairs(entry.members or {}) do
-            if m.roles and m.roles[key] then
-                insert(membersByRole[key], m)
+        local bucket = membersByRole[key]
+        if bucket then
+            for _, m in ipairs(entry.members or {}) do
+                if m.roles and m.roles[key] then
+                    insert(bucket, m)
+                end
             end
+            unreported = unreported - #bucket
         end
-        unreported = unreported - #membersByRole[key]
     end
     unreported = max(0, unreported)
 
@@ -829,13 +832,15 @@ function H.BuildGroupRoleList(entry)
     local cap = entry.numMembers or 5
     for _, key in ipairs(ROLE_KEYS) do
         local members = membersByRole[key]
-        local rc = entry.roleCounts and entry.roleCounts[key] or 0
-        local extra = min(unreported, max(0, rc - #members))
-        unreported = unreported - extra
-        local count = min(#members + extra, max(cap, #members + extra) - #list)
-        for i = 1, count do
-            local m = members[i]
-            insert(list, { role = key, class = m and m.class })
+        if members then
+            local rc = entry.roleCounts and entry.roleCounts[key] or 0
+            local extra = min(unreported, max(0, rc - #members))
+            unreported = unreported - extra
+            local count = min(#members + extra, max(cap, #members + extra) - #list)
+            for i = 1, count do
+                local m = members[i]
+                insert(list, { role = key, class = m and m.class })
+            end
         end
     end
     return list
@@ -2810,7 +2815,9 @@ function Browse.OnLoaded()
         if event == "ADDON_LOADED" then
             if arg1 == "Blizzard_GroupFinder_VanillaStyle" or arg1 == addonName then
                 H.TryAttach()
-                if not attached then
+                if attached then
+                    eventFrame:UnregisterEvent("ADDON_LOADED")
+                else
                     H.StartAttachWatcher()
                 end
             end
