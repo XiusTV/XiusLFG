@@ -1,0 +1,5 @@
+<Bindings>
+  <Binding name="XIUSCHAT_TOGGLE" header="XIUSCHAT">
+    if XiusChat_Toggle then XiusChat_Toggle() end
+  </Binding>
+</Bindings>

@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: |cffFFD100Xius|r LFG
-## Notes: Dual-pane Group Finder browse with filters, whispers, and distance sort. Requires XiusCore. Type /xlfg
+## Notes: Dual-pane Group Finder browse with filters, whispers, distance sort, and integrated Xius Chat messenger. Requires XiusCore. Type /xlfg or /xchat
 ## Author: Xius
-## Version: 1.1.1
+## Version: 1.2.0
 ## IconTexture: Interface\Icons\INV_Misc_GroupNeedMore
 ## LoadSavedVariablesFirst: 1
 ## SavedVariables: XiusLFGDB
@@ -24,4 +24,9 @@ Services\Whispers.lua
 UI\Style.lua
 UI\Details.lua
 UI\Browse.lua
+Modules\Chat\Core.lua
+Modules\Chat\History.lua
+Modules\Chat\Channels.lua
+Modules\Chat\UI.lua
+Modules\Chat\Options.lua
 Options.lua

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0]
+
+### Added
+- Integrated Chat / Whisper Messenger module (Modules/Chat/) with lockdown whisper lineID capture and post-combat replay.
+- Queued outgoing whispers during chat/combat lockdown, failed-whisper detection (ERR_CHAT_PLAYER_NOT_FOUND_S), and UTF-8 / hyperlink-safe 255-byte message splitting.
+
+
 ## [1.1.0]
 
 ### Added

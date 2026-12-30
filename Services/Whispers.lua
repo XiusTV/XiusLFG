@@ -831,31 +831,27 @@ function Whispers.Toggle()
     end
 end
 
+function Whispers.OnChatEvent(event, ...)
+    OnChat(event, ...)
+end
+
 function Whispers.ApplySettings()
+    if ns.GuildIgnore and ns.GuildIgnore.SyncListeners then
+        ns.GuildIgnore.SyncListeners()
+    end
     enabled = Fn.IsFeatureEnabled("whisperList")
-    if frame then
-        if enabled then
-            frame:RegisterEvent("CHAT_MSG_WHISPER")
-            frame:RegisterEvent("CHAT_MSG_WHISPER_INFORM")
-        else
-            frame:UnregisterEvent("CHAT_MSG_WHISPER")
-            frame:UnregisterEvent("CHAT_MSG_WHISPER_INFORM")
-            if listFrame then
-                listFrame:Hide()
-            end
-        end
+    if not enabled and listFrame then
+        listFrame:Hide()
+    end
+    -- Deduplicated through Modules/Chat/Core.lua's single chat-event listener.
+    if ns.Chat and ns.Chat.Fn and ns.Chat.Fn.ApplyEnabled then
+        ns.Chat.Fn.ApplyEnabled()
     end
 end
 
 function Whispers.OnLoaded()
     DB()
     DrainEarly()
-    if not frame then
-        frame = CreateFrame("Frame")
-        frame:SetScript("OnEvent", function(_, event, ...)
-            OnChat(event, ...)
-        end)
-    end
     Whispers.ApplySettings()
 end
 
@@ -923,6 +919,27 @@ local function GuildStore()
         opts.ignoredGuilds = {}
     end
     return opts.ignoredGuilds
+end
+
+function GuildIgnore.SyncListeners()
+    if not guildEventFrame then
+        return
+    end
+    local store = GuildStore()
+    local want = store and type(store) == "table" and next(store) ~= nil
+    if want then
+        guildEventFrame:RegisterEvent("WHO_LIST_UPDATE")
+        guildEventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
+        guildEventFrame:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
+        if not guildEventFrame._rosterCallback then
+            guildEventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+        end
+        return
+    end
+    guildEventFrame:UnregisterEvent("WHO_LIST_UPDATE")
+    guildEventFrame:UnregisterEvent("PLAYER_TARGET_CHANGED")
+    guildEventFrame:UnregisterEvent("UPDATE_MOUSEOVER_UNIT")
+    guildEventFrame:UnregisterEvent("GROUP_ROSTER_UPDATE")
 end
 
 local function NormalizeGuildEntry(key, raw)
@@ -1235,11 +1252,9 @@ function GuildIgnore.OnLoaded()
     GuildStore()
     if not guildEventFrame then
         guildEventFrame = CreateFrame("Frame")
-        guildEventFrame:RegisterEvent("WHO_LIST_UPDATE")
-        guildEventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
-        guildEventFrame:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
         local core = _G.XiusCore or _G.XiusUI
         if type(core) == "table" and type(core.RegisterCallback) == "function" then
+            guildEventFrame._rosterCallback = true
             core:RegisterCallback("XIUS_ROSTER_UPDATED", guildEventFrame, function()
                 local store = GuildStore()
                 if store and type(store.guilds) == "table" and next(store.guilds) ~= nil then
@@ -1265,4 +1280,5 @@ function GuildIgnore.OnLoaded()
             end
         end)
     end
+    GuildIgnore.SyncListeners()
 end

@@ -441,7 +441,7 @@ function Browse.SyncSidePanels()
     end
     local showDetails = detailsVisible and not isDetached and dFrame and dFrame:IsShown()
 
-    if not browseOpen or not finder or InCombatLockdown() then
+    if not browseOpen or not finder or Fn.InCombatLocked() then
         return
     end
     local width, height = finder:GetSize()
@@ -503,7 +503,7 @@ function H.DeferAfterCombat(key, fn)
     if type(fn) ~= "function" then
         return
     end
-    if not InCombatLockdown() then
+    if not Fn.InCombatLocked() then
         pcall(fn)
         return
     end
@@ -534,7 +534,7 @@ function H.SyncFinderSize()
     if wantBrowse and not finder:IsVisible() then
         return
     end
-    if InCombatLockdown() then
+    if Fn.InCombatLocked() then
         H.DeferAfterCombat("XiusLFG_SyncFinderSize", function()
             H.SyncFinderSize()
             H.LayoutPlaystyleFilter()
@@ -603,7 +603,7 @@ function H.AttachFinderDragging(finder)
 
     local ready, moving, pendingStop = false, false, false
     local function Prepare()
-        if ready or InCombatLockdown() or (finder.IsForbidden and finder:IsForbidden()) then
+        if ready or Fn.InCombatLocked() or (finder.IsForbidden and finder:IsForbidden()) then
             return
         end
         pcall(finder.SetMovable, finder, true)
@@ -614,7 +614,7 @@ function H.AttachFinderDragging(finder)
         if not moving then
             return
         end
-        if InCombatLockdown() then
+        if Fn.InCombatLocked() then
             pendingStop = true
             return
         end
@@ -624,7 +624,7 @@ function H.AttachFinderDragging(finder)
     end
 
     handle:SetScript("OnDragStart", function(_, button)
-        if (button and button ~= "LeftButton") or InCombatLockdown() then
+        if (button and button ~= "LeftButton") or Fn.InCombatLocked() then
             return
         end
         Prepare()
@@ -646,7 +646,7 @@ function H.AttachFinderDragging(finder)
             if pendingStop then
                 Stop()
             end
-            handle:EnableMouse(not InCombatLockdown())
+            handle:EnableMouse(not Fn.InCombatLocked())
         end)
     else
         handle:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -659,11 +659,11 @@ function H.AttachFinderDragging(finder)
                 if pendingStop then
                     Stop()
                 end
-                handle:EnableMouse(not InCombatLockdown())
+                handle:EnableMouse(not Fn.InCombatLocked())
             end
         end)
     end
-    handle:EnableMouse(not InCombatLockdown())
+    handle:EnableMouse(not Fn.InCombatLocked())
     dragHandle = handle
 end
 
@@ -686,7 +686,7 @@ function H.AttachResizeHandle(panel, finder)
         end
     end
     local function Prepare()
-        if resizeReady or InCombatLockdown() or (finder.IsForbidden and finder:IsForbidden()) then
+        if resizeReady or Fn.InCombatLocked() or (finder.IsForbidden and finder:IsForbidden()) then
             return
         end
         if finder.GetResizeBounds then
@@ -704,7 +704,7 @@ function H.AttachResizeHandle(panel, finder)
         if not resizingActive then
             return false
         end
-        if InCombatLockdown() then
+        if Fn.InCombatLocked() then
             pendingResizeStop = true
             return false
         end
@@ -724,7 +724,7 @@ function H.AttachResizeHandle(panel, finder)
     end
 
     handle:SetScript("OnEnter", function()
-        if not InCombatLockdown() then
+        if not Fn.InCombatLocked() then
             _G.SetCursor("UI_RESIZE_CURSOR")
             cursorShown = true
         end
@@ -735,7 +735,7 @@ function H.AttachResizeHandle(panel, finder)
         StopSizing()
     end)
     handle:SetScript("OnDragStart", function(_, button)
-        if (button and button ~= "LeftButton") or resizingActive or InCombatLockdown()
+        if (button and button ~= "LeftButton") or resizingActive or Fn.InCombatLocked()
             or (finder.IsForbidden and finder:IsForbidden()) or not panel:IsVisible() then
             return
         end
@@ -772,7 +772,7 @@ function H.AttachResizeHandle(panel, finder)
             elseif pendingResizeStop and StopSizing() then
                 H.SyncFinderSize()
             end
-            handle:EnableMouse(not InCombatLockdown())
+            handle:EnableMouse(not Fn.InCombatLocked())
         end)
     else
         handle:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -789,7 +789,7 @@ function H.AttachResizeHandle(panel, finder)
                 elseif pendingResizeStop and StopSizing() then
                     H.SyncFinderSize()
                 end
-                handle:EnableMouse(not InCombatLockdown())
+                handle:EnableMouse(not Fn.InCombatLocked())
             end
         end)
     end
@@ -799,13 +799,24 @@ function H.AttachResizeHandle(panel, finder)
             Browse.SyncSidePanels()
         end
     end)
-    finder:HookScript("OnShow", H.DeferSyncFinderSize)
+    finder:HookScript("OnShow", function()
+        H.DeferSyncFinderSize()
+        if Browse.SyncSearchEvents then
+            Browse.SyncSearchEvents(true)
+        end
+    end)
     finder:HookScript("OnHide", function()
         Browse.SyncSidePanels()
+        if Browse.SyncSearchEvents then
+            Browse.SyncSearchEvents(false)
+        end
     end)
 
-    handle:EnableMouse(not InCombatLockdown())
+    handle:EnableMouse(not Fn.InCombatLocked())
     resizeHandle = handle
+    if finder:IsShown() and Browse.SyncSearchEvents then
+        Browse.SyncSearchEvents(true)
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -1124,7 +1135,7 @@ function H.ShowListingContextMenu(row, ent)
     H.HideRowTooltip(row)
     local target = Fn.Text(ent.name) or (ent.leader and Fn.Text(ent.leader.name))
     local restricted = Browse.ChatRestricted()
-    local inCombat = InCombatLockdown()
+    local inCombat = Fn.InCombatLocked()
 
     _G.MenuUtil.CreateContextMenu(row, function(_, root)
         local reportBtn = root:CreateButton("Report", function()
@@ -1930,12 +1941,12 @@ function H.LayoutPlaystyleFilter()
     local panelW = Fn.Num(mainFrame:GetWidth()) or 0
     if panelW > 0 and panelW < 560 then
         playstyleDropDown:Hide()
-        if InCombatLockdown() then
+        if Fn.InCombatLocked() then
             H.DeferAfterCombat("XiusLFG_LayoutPlaystyle", H.LayoutPlaystyleFilter)
         end
         return
     end
-    if InCombatLockdown() then
+    if Fn.InCombatLocked() then
         H.DeferAfterCombat("XiusLFG_LayoutPlaystyle", H.LayoutPlaystyleFilter)
         return
     end
@@ -2037,7 +2048,7 @@ function H.BuildPlaystyleDropdown(parent)
         end)
         H.AttachTooltip(dd, "Playstyle", "Show groups and players matching any selected playstyle.")
         dd:HookScript("OnHide", function()
-            if refreshBtnMoved and refreshBtnOrigPoints and browseHost and browseHost.RefreshButton and not InCombatLockdown() then
+            if refreshBtnMoved and refreshBtnOrigPoints and browseHost and browseHost.RefreshButton and not Fn.InCombatLocked() then
                 refreshBtnMoved = false
                 browseHost.RefreshButton:ClearAllPoints()
                 for _, pt in ipairs(refreshBtnOrigPoints) do
@@ -2790,26 +2801,46 @@ end
 -- Public API
 ---------------------------------------------------------------------------
 
+function Browse.SyncSearchEvents(open)
+    if not eventFrame then
+        return
+    end
+    if open then
+        eventFrame:RegisterEvent("LFG_LIST_SEARCH_RESULTS_RECEIVED")
+        eventFrame:RegisterEvent("LFG_LIST_SEARCH_RESULT_UPDATED")
+        eventFrame:RegisterEvent("LFG_LIST_UPDATE_SEARCH_RESULTS")
+        eventFrame:RegisterEvent("LFG_LIST_SEARCH_FAILED")
+        eventFrame:RegisterEvent("DISPLAY_SIZE_CHANGED")
+        eventFrame:RegisterEvent("UI_SCALE_CHANGED")
+        if not eventFrame._rosterCallback then
+            eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+        end
+        return
+    end
+    eventFrame:UnregisterEvent("LFG_LIST_SEARCH_RESULTS_RECEIVED")
+    eventFrame:UnregisterEvent("LFG_LIST_SEARCH_RESULT_UPDATED")
+    eventFrame:UnregisterEvent("LFG_LIST_UPDATE_SEARCH_RESULTS")
+    eventFrame:UnregisterEvent("LFG_LIST_SEARCH_FAILED")
+    eventFrame:UnregisterEvent("DISPLAY_SIZE_CHANGED")
+    eventFrame:UnregisterEvent("UI_SCALE_CHANGED")
+    eventFrame:UnregisterEvent("GROUP_ROSTER_UPDATE")
+end
+
 function Browse.OnLoaded()
     if eventFrame then
         return
     end
     eventFrame = CreateFrame("Frame")
-    eventFrame:RegisterEvent("LFG_LIST_SEARCH_RESULTS_RECEIVED")
-    eventFrame:RegisterEvent("LFG_LIST_SEARCH_RESULT_UPDATED")
-    eventFrame:RegisterEvent("LFG_LIST_UPDATE_SEARCH_RESULTS")
-    eventFrame:RegisterEvent("LFG_LIST_SEARCH_FAILED")
     local core = _G.XiusCore or _G.XiusUI
     if type(core) == "table" and type(core.RegisterCallback) == "function" then
+        eventFrame._rosterCallback = true
         core:RegisterCallback("XIUS_ROSTER_UPDATED", eventFrame, function()
-            Listings.InvalidateAll()
-            Browse.QueueRefresh()
+            if mainFrame and mainFrame:IsVisible() then
+                Listings.InvalidateAll()
+                Browse.QueueRefresh()
+            end
         end)
-    else
-        eventFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
     end
-    eventFrame:RegisterEvent("DISPLAY_SIZE_CHANGED")
-    eventFrame:RegisterEvent("UI_SCALE_CHANGED")
     eventFrame:RegisterEvent("ADDON_LOADED")
     eventFrame:SetScript("OnEvent", function(_, event, arg1)
         if event == "ADDON_LOADED" then
@@ -2858,7 +2889,7 @@ function Browse.OnLogin()
 end
 
 function Browse.Toggle()
-    if InCombatLockdown() then
+    if Fn.InCombatLocked() then
         return
     end
     H.EnsureGroupFinderLoaded()
@@ -2894,7 +2925,7 @@ function Browse.ToggleWhispers()
 end
 
 function Browse.ResetSize()
-    if InCombatLockdown() then
+    if Fn.InCombatLocked() then
         pendingResizeReset = true
         return
     end

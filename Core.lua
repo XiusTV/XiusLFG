@@ -1,10 +1,14 @@
 --[[
-    Xius LFG — Core
+    Xius LFG â€” Core
     Namespace, secret-safe reads, SavedVariables, XiusCore registration,
     and /xlfg slash commands. Requires XiusCore (Dependencies).
 ]]
 
 local addonName, ns = ...
+
+-- Transition guard so a legacy standalone XiusChat won't double-register.
+_G.XiusLFG = _G.XiusLFG or {}
+_G.XiusLFG.hasEmbeddedChat = true
 
 local type = type
 local pairs = pairs
@@ -39,7 +43,7 @@ local Fn = ns.Fn
 
 Const.ADDON = addonName
 Const.TITLE = "Xius LFG"
-Const.VERSION = "1.1.0"
+Const.VERSION = "1.2.0"
 Const.PREFIX = "|cffFFD100Xius LFG:|r "
 Const.DEFAULT_INVITE = "inv for [activity], [level] [class] [role]"
 Const.DEFAULT_RECRUIT = "[activity]? need [role]"
@@ -168,6 +172,23 @@ function Fn.GuardBackdrop(frame)
     end
 end
 
+function Fn.InCombatLocked()
+    if type(_G.InCombatLockdown) ~= "function" then
+        return false
+    end
+    local ok, locked = pcall(_G.InCombatLockdown)
+    if not ok or Fn.Hidden(locked) then
+        return true
+    end
+    if _G.issecretvalue then
+        local sok, secret = pcall(_G.issecretvalue, locked)
+        if not sok or secret == true then
+            return true
+        end
+    end
+    return locked and true or false
+end
+
 function Fn.SafeCall(fn, ...)
     if type(fn) ~= "function" then
         return nil
@@ -288,6 +309,7 @@ function Fn.RegisterWithCore()
         pcall(core.RegisterModule, core, "LFG", ns)
     end
     State.coreOk = true
+    State.coreRegistered = true
     if ns.Options.Setup then
         ns.Options.Setup()
     end
@@ -385,6 +407,9 @@ boot:SetScript("OnEvent", function(self, event, name)
             if ns.Browse.OnLoaded then
                 ns.Browse.OnLoaded()
             end
+            if ns.Chat and ns.Chat.OnLoaded then
+                ns.Chat.OnLoaded()
+            end
             if ns.Options.OnLoaded then
                 ns.Options.OnLoaded()
             end
@@ -394,11 +419,14 @@ boot:SetScript("OnEvent", function(self, event, name)
     elseif event == "PLAYER_LOGIN" then
         Fn.RegisterWithCore()
         self:UnregisterEvent("PLAYER_LOGIN")
-        if State.loaded and State.coreRegistered then
+        if State.loaded then
             self:UnregisterEvent("ADDON_LOADED")
         end
         if ns.Browse.OnLogin then
             ns.Browse.OnLogin()
+        end
+        if ns.Chat and ns.Chat.OnLogin then
+            ns.Chat.OnLogin()
         end
         self:UnregisterEvent("PLAYER_LOGIN")
     end

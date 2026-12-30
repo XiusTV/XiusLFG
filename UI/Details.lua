@@ -828,7 +828,7 @@ local function EnsurePanel()
 end
 
 local function SyncParenting()
-    if InCombatLockdown() then
+    if Fn.InCombatLocked() then
         return
     end
     local f = EnsurePanel()

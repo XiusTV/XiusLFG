@@ -14,8 +14,8 @@ local Fn = ns.Fn
 local Options = ns.Options
 
 local SUB_TABS = {
-    { id = "features", text = "Features" },
-    { id = "whispers", text = "Custom Whispers" },
+    { id = "lfg", text = "LFG" },
+    { id = "chat", text = "Chat" },
 }
 
 local ENABLE_ITEMS = {
@@ -406,7 +406,7 @@ local function AddGuildIgnoreControls(api)
         reasonEdit:SetText("")
         guildEdit:ClearFocus()
         reasonEdit:ClearFocus()
-        RefreshPage("whispers")
+        RefreshPage("lfg")
     end
 
     guildEdit:SetScript("OnEnterPressed", function()
@@ -461,7 +461,7 @@ local function AddGuildIgnoreControls(api)
         local key = rec.key
         removeBtn:SetScript("OnClick", function()
             GuildIgnore.Remove(key)
-            RefreshPage("whispers")
+            RefreshPage("lfg")
         end)
 
         local rdiv = row:CreateTexture(nil, "ARTWORK")
@@ -538,31 +538,44 @@ function Options.Setup()
         menuTitle = "LFG",
         group = "Utilities & System",
         order = 45,
-        slashCommands = { "/xlfg", "/xiuslfg" },
+        slashCommands = { "/xlfg", "/xiuslfg", "/xchat", "/xiuschat" },
         hidePageTitle = true,
         noCache = true,
-        activeSubTab = "features",
+        activeSubTab = "lfg",
         subTabs = SUB_TABS,
         defaults = Const.DEFAULTS,
         getDB = function()
             return DB()
         end,
-        onResetDefaults = function()
+        resetTip = "Restore settings for the active tab. Saved conversations and browse filters stay.",
+        onResetDefaults = function(spec)
+            local tabId = spec and spec.activeSubTab or "lfg"
+            if tabId == "chat" and ns.Chat and ns.Chat.Options and ns.Chat.Options.ResetDefaults then
+                ns.Chat.Options.ResetDefaults()
+                RefreshPage("chat")
+                return
+            end
             Fn.ResetOptions()
-            RefreshPage()
+            RefreshPage("lfg")
         end,
         buildContent = function(_, api, spec, tabId)
+            local subTab = tabId or (spec and spec.activeSubTab) or "lfg"
+            if subTab == "chat" then
+                if ns.Chat and ns.Chat.Options and ns.Chat.Options.BuildChatTab then
+                    ns.Chat.Options.BuildChatTab(api)
+                else
+                    api:AddNote("Chat module is still loading.")
+                end
+                return
+            end
             local db = DB()
             if not db then
                 api:AddNote("Xius LFG is still loading.")
                 return
             end
-            local subTab = tabId or (spec and spec.activeSubTab) or "features"
-            if subTab == "whispers" then
-                BuildWhispersTab(api, db)
-            else
-                BuildFeaturesTab(api, db)
-            end
+            BuildFeaturesTab(api, db)
+            api:AddSection("Custom Whispers")
+            BuildWhispersTab(api, db)
         end,
     })
     Options.ready = true
