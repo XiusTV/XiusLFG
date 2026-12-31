@@ -168,17 +168,16 @@ function F.ApplyOuterChrome(frame)
         edgeSize = 12,
         insets = { left = 3, right = 3, top = 3, bottom = 3 },
     })
-    frame:SetBackdropColor(C.window[1], C.window[2], C.window[3], C.window[4] or 1)
-    frame:SetBackdropBorderColor(C.panelBorder[1], C.panelBorder[2], C.panelBorder[3], C.panelBorder[4] or 1)
+    frame:SetBackdropColor(C.window[1], C.window[2], C.window[3], C.window[4] or 0.97)
+    frame:SetBackdropBorderColor(C.panelBorder[1], C.panelBorder[2], C.panelBorder[3], C.panelBorder[4] or 0.96)
 end
 
 function F.ApplyPanelTheme(panel)
     if not panel then
         return
     end
-    local classic = F.IsClassicTheme()
     local border = C.panelBorder
-    local paneBorder = classic and C.paneBorder or { 0.42, 0.31, 0.19, 0.88 }
+    local paneBorder = C.paneBorder
     if panel._isStandalone and panel._hostFrame then
         local Lib = F.SettingsLib()
         if Lib and Lib.ApplyFrameTheme then
@@ -1168,44 +1167,28 @@ function Rides.BuildFinder(parent, _, isStandalone)
     panel._usesStyleChrome = true
     panel:EnableMouse(true)
 
-    -- Span the full parent bounds so the gold-trimmed outer border surrounds
-    -- the header, top-left eye portrait, top-right close button, and sits flush
-    -- against all 4 right-edge side tabs (matching Browse.lua / Style.lua).
-    panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
-    panel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+    -- Embedded Rides sits directly below the flush Xius Core shell header (30px).
+    -- Standalone Rides owns its own flush 30px header and outer border.
+    local topAnchor
     if isStandalone then
+        panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+        panel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
         F.ApplyOuterChrome(parent)
-    else
-        local baseLevel = (parent and parent.GetFrameLevel and parent:GetFrameLevel()) or 1
-        if not Wire.Hidden(baseLevel) and type(baseLevel) == "number" then
-            panel:SetFrameLevel(max(1, baseLevel))
-        end
-        F.ApplyOuterChrome(panel)
-    end
-    panel._outerBorderTexture = C.panelBorderTexture or "Interface\\Tooltips\\UI-Tooltip-Border"
-    panel:Hide()
-
-    -- Top Header Bar (Browse gradient + centered gold title clear of portrait and X button)
-    local headerBar = CreateFrame("Frame", nil, panel)
-    headerBar:SetHeight(HEADER_H)
-    headerBar:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -4)
-    headerBar:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -4, -4)
-    local headerFill = headerBar:CreateTexture(nil, "BACKGROUND")
-    headerFill:SetAllPoints()
-    Style.SetGradient(headerFill, "VERTICAL",
-        C.headerBottom[1], C.headerBottom[2], C.headerBottom[3], 1,
-        C.headerTop[1], C.headerTop[2], C.headerTop[3], 1)
-    local headerRule = headerBar:CreateTexture(nil, "BORDER")
-    headerRule:SetHeight(1)
-    headerRule:SetPoint("BOTTOMLEFT")
-    headerRule:SetPoint("BOTTOMRIGHT")
-    headerRule:SetColorTexture(unpack(C.headerRule))
-
-    local titleFS = Style.Label(headerBar, "Rides", "XiusLFGHeadingFont")
-    titleFS:SetPoint("CENTER", headerBar, "CENTER", 0, 0)
-    titleFS:SetTextColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3])
-
-    if isStandalone then
+        local headerBar = CreateFrame("Frame", nil, panel)
+        headerBar:SetHeight(HEADER_H)
+        headerBar:SetPoint("TOPLEFT", panel, "TOPLEFT", 1, -1)
+        headerBar:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -1, -1)
+        local headerFill = headerBar:CreateTexture(nil, "BACKGROUND")
+        headerFill:SetAllPoints()
+        headerFill:SetColorTexture(0.075, 0.064, 0.055, 0.98)
+        local headerRule = headerBar:CreateTexture(nil, "BORDER")
+        headerRule:SetHeight(1)
+        headerRule:SetPoint("BOTTOMLEFT")
+        headerRule:SetPoint("BOTTOMRIGHT")
+        headerRule:SetColorTexture(0.29, 0.29, 0.31, 0.85)
+        local titleFS = Style.Label(headerBar, "Xius LFG · Rides", "XiusLFGHeadingFont")
+        titleFS:SetPoint("LEFT", headerBar, "LEFT", 12, 0)
+        titleFS:SetTextColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3])
         local closeBtn = Style.CreateCloseButton(headerBar)
         closeBtn:SetPoint("RIGHT", headerBar, "RIGHT", -4, 0)
         closeBtn:SetScript("OnClick", function()
@@ -1213,13 +1196,31 @@ function Rides.BuildFinder(parent, _, isStandalone)
                 parent:Hide()
             end
         end)
+        topAnchor = headerBar
+    else
+        local shellH = (ns.Shell and ns.Shell.HEADER_H) or 0
+        panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 3, -(shellH + 3))
+        panel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -3, 3)
+        local baseLevel = (parent and parent.GetFrameLevel and parent:GetFrameLevel()) or 1
+        if not Wire.Hidden(baseLevel) and type(baseLevel) == "number" then
+            panel:SetFrameLevel(max(1, baseLevel + 10))
+        end
+        local bg = panel:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(C.window[1], C.window[2], C.window[3], C.window[4] or 1)
     end
+    panel:Hide()
 
     -- Top Filter Toolbar (Browse subFilter chrome)
     local toolbar = CreateFrame("Frame", nil, panel)
     toolbar:SetHeight(TOOLBAR_H)
-    toolbar:SetPoint("TOPLEFT", headerBar, "BOTTOMLEFT", 0, 0)
-    toolbar:SetPoint("TOPRIGHT", headerBar, "BOTTOMRIGHT", 0, 0)
+    if topAnchor then
+        toolbar:SetPoint("TOPLEFT", topAnchor, "BOTTOMLEFT", 0, 0)
+        toolbar:SetPoint("TOPRIGHT", topAnchor, "BOTTOMRIGHT", 0, 0)
+    else
+        toolbar:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
+        toolbar:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, 0)
+    end
     local tbFill = toolbar:CreateTexture(nil, "BACKGROUND")
     tbFill:SetAllPoints()
     tbFill:SetColorTexture(unpack(C.subFilterBg))
@@ -1248,9 +1249,10 @@ function Rides.BuildFinder(parent, _, isStandalone)
     panel.filterBtn = filterBtn
     panel.filterLbl = filterLbl
 
+    local closeOffset = (not isStandalone and ns.Shell and ns.Shell.CLOSE_RESERVE) or 0
     local refreshBtn = Style.CreateDarkButton(toolbar, "Refresh", "XiusLFGTextFont")
     refreshBtn:SetSize(86, 26)
-    refreshBtn:SetPoint("RIGHT", toolbar, "RIGHT", -10, 0)
+    refreshBtn:SetPoint("RIGHT", toolbar, "RIGHT", -(10 + closeOffset), 0)
     refreshBtn:SetScript("OnClick", function()
         if Rides.Refresh then
             Rides.Refresh()
@@ -1290,11 +1292,11 @@ function Rides.BuildFinder(parent, _, isStandalone)
     end)
     panel.searchBox = searchBox
 
-    -- Bottom Footer Bar (matches Browse.lua FOOTER_H = 46, inset cleanly inside outer border)
+    -- Bottom Footer Bar (matches Xius Core flat footer)
     local footer = CreateFrame("Frame", nil, panel)
     footer:SetHeight(FOOTER_H)
-    footer:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 4, 4)
-    footer:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -4, 4)
+    footer:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 0)
+    footer:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0)
     local footerBg = footer:CreateTexture(nil, "BACKGROUND")
     footerBg:SetAllPoints()
     footerBg:SetColorTexture(unpack(C.footerBg))

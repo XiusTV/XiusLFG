@@ -389,9 +389,6 @@ function Requests.Start(entry)
     end
     local msg = Requests.BuildMessage("join", entry)
     local sent = Requests.SendWhisper(target, msg)
-    if sent and ns.Whispers and ns.Whispers.RecordOutgoing then
-        ns.Whispers.RecordOutgoing(target, msg, entry)
-    end
     if not sent then
         return false
     end

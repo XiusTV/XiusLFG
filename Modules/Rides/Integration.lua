@@ -42,30 +42,21 @@ local function captureStockSize(finder, data)
     end
 end
 
-local function anchorRidesTab(data)
-    if not data or not data.tab or not data.anchorTab then return end
-    data.tab:ClearAllPoints()
-    data.tab:SetPoint("TOPLEFT", data.anchorTab, "BOTTOMLEFT", 0, -(data.tabGap or 0))
-end
-
 local function applyWideSize(finder, data)
     if locked() or not finder then return end
     captureStockSize(finder, data)
     local w, h = wideDimensions()
     pcall(finder.SetSize, finder, w, h)
-    anchorRidesTab(data)
 end
 
 local function restoreStockSize(finder, data)
     if locked() or not finder then return end
     if LFGBrowseFrame and LFGBrowseFrame:IsShown() then
-        anchorRidesTab(data)
         return
     end
     local w = data.stockW or 384
     local h = data.stockH or 480
     pcall(finder.SetSize, finder, w, h)
-    anchorRidesTab(data)
 end
 
 function Rides.IsFinderActive()
@@ -85,88 +76,68 @@ local function close(finder, data, restore)
     if not data.active then return end
     data.active = false
     data.panel:Hide()
-    data.selected:Hide()
     if restore and data.previous then
         data.previous:Show()
     end
     data.previous = nil
     restoreStockSize(finder, data)
-end
-
-local function tabs(finder)
-    local found = {}
-    for _, child in ipairs({finder:GetChildren()}) do
-        local name, kind = child:GetName(), child:GetObjectType()
-        local width, height, top = child:GetWidth(), child:GetHeight(), child:GetTop()
-        if not Wire.Hidden(name) and not Wire.Hidden(kind) and not Wire.Hidden(width)
-            and not Wire.Hidden(height) and not Wire.Hidden(top) and not name and kind == "Frame"
-            and type(width) == "number" and type(height) == "number" and type(top) == "number"
-            and width >= 50 and width <= 60 and height >= 50 and height <= 60 then
-            found[#found + 1] = {frame = child, top = top, height = height}
-        end
+    if ns.Shell and ns.Shell.SyncActiveTab then
+        ns.Shell.SyncActiveTab(finder)
     end
-    if #found ~= 3 then return nil end
-    table.sort(found, function(a, b) return a.top > b.top end)
-    return found
 end
 
 local function attach(finder)
     if attachments[finder] then return attachments[finder] end
     if locked() then defer() return nil end
-    local stock, panels = tabs(finder), stockPanels()
-    if not stock or not panels[1] or not panels[2] or not panels[3] then return nil end
+    local panels = stockPanels()
+    if not panels[1] or not panels[2] or not panels[3] then return nil end
     local data = {}
     attachments[finder] = data
     captureStockSize(finder, data)
-    data.anchorTab = stock[3].frame
-    data.tabGap = stock[2].top - stock[3].top - stock[2].height
+    if ns.Shell and ns.Shell.Ensure then
+        ns.Shell.Ensure(finder)
+    end
     data.panel = Rides.BuildFinder(finder, panels[1], false)
-
-    local tab = CreateFrame("Button", nil, finder)
-    data.tab = tab
-    tab:SetSize(55, 55)
-    anchorRidesTab(data)
-    local background = tab:CreateTexture(nil, "BACKGROUND")
-    background:SetPoint("CENTER")
-    background:SetAtlas("common-sidetab", true)
-    local icon = tab:CreateTexture(nil, "ARTWORK")
-    icon:SetSize(44, 44)
-    icon:SetPoint("CENTER", -3, 0)
-    icon:SetTexture("Interface\\Icons\\Ability_Mount_RidingHorse")
-    local selected = tab:CreateTexture(nil, "OVERLAY")
-    data.selected = selected
-    selected:SetPoint("CENTER")
-    selected:SetAtlas("common-sidetab-selected", true)
-    selected:Hide()
-    local highlight = tab:CreateTexture(nil, "HIGHLIGHT")
-    highlight:SetPoint("CENTER")
-    highlight:SetAtlas("common-sidetab-hover", true)
-    tab:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Rides")
-        GameTooltip:AddLine("Find and request rides via Wuber / Open Market and Wyft", 1, 1, 1, true)
-        GameTooltip:Show()
-    end)
-    tab:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    tab:SetScript("OnClick", function()
-        if locked() then defer() return end
-        if not Rides.Settings().enabled then return end
-        if data.active then return end
-        data.active = true
-        for _, panel in ipairs(panels) do
-            if panel:IsShown() then data.previous = panel end
-            panel:Hide()
-        end
-        applyWideSize(finder, data)
-        data.panel:Refresh()
-        data.panel:Show()
-        selected:Show()
-    end)
     for _, panel in ipairs(panels) do
-        panel:HookScript("OnShow", function() close(finder, data, false) end)
+        panel:HookScript("OnShow", function()
+            close(finder, data, false)
+            if ns.Shell and ns.Shell.SyncActiveTab then
+                ns.Shell.SyncActiveTab(finder)
+            end
+        end)
     end
     finder:HookScript("OnHide", function() close(finder, data, true) end)
     return data
+end
+
+function Rides.ActivateTab(finder)
+    finder = finder or LFGParentFrame
+    if locked() or not finder then defer() return false end
+    if not Rides.Settings().enabled then return false end
+    local data = attach(finder)
+    if not data then return false end
+    if data.active then return true end
+    data.active = true
+    local panels = stockPanels()
+    for _, panel in ipairs(panels) do
+        if panel and panel:IsShown() then data.previous = panel end
+        if panel then panel:Hide() end
+    end
+    applyWideSize(finder, data)
+    data.panel:Refresh()
+    data.panel:Show()
+    if ns.Shell and ns.Shell.SyncActiveTab then
+        ns.Shell.SyncActiveTab(finder)
+    end
+    return true
+end
+
+function Rides.DeactivateTab(finder, restore)
+    finder = finder or LFGParentFrame
+    local data = finder and attachments[finder]
+    if data then
+        close(finder, data, restore)
+    end
 end
 
 function Rides.SyncFinder()
@@ -177,14 +148,17 @@ function Rides.SyncFinder()
         observed[finder] = true
         finder:HookScript("OnShow", function() Rides.SyncFinder() end)
     end
+    if ns.Shell and ns.Shell.Ensure then
+        ns.Shell.Ensure(finder)
+    end
     local data = attach(finder)
     if not data then return end
     if data.wantClose then close(finder, data, data.wantRestore) end
-    if Rides.Settings().enabled then
-        data.tab:Show()
-    else
+    if not Rides.Settings().enabled then
         close(finder, data, true)
-        data.tab:Hide()
+    end
+    if ns.Shell and ns.Shell.SyncActiveTab then
+        ns.Shell.SyncActiveTab(finder)
     end
 end
 

@@ -1977,3 +1977,42 @@ function UI.Toggle()
     end
     UI.Show()
 end
+
+function UI.OpenWhisper(target)
+    if not Fn.IsEnabled() then
+        return false
+    end
+    local clean = Fn.NormalizeName and Fn.NormalizeName(target) or Fn.Text(target)
+    if not clean or clean == "" then
+        return false
+    end
+    local id = "whisper:" .. string.lower(clean)
+    if History and History.EnsureThread then
+        History.EnsureThread(id, {
+            tab = "whispers",
+            kind = "whisper",
+            chatType = "WHISPER",
+            target = clean,
+            name = clean,
+        })
+    end
+    local cdb = CharDB()
+    cdb.tab = "whispers"
+    cdb.selected = id
+    State.tab = "whispers"
+    State.selected = id
+    UI.Show(false)
+    if History and History.ClearUnread then
+        History.ClearUnread(id)
+    end
+    if refs and refs.input and not Fn.InCombatLocked() then
+        refs.input:SetText((History and History.GetDraft and History.GetDraft(id)) or "")
+        if refs.inputHint then
+            refs.inputHint:SetShown((refs.input:GetText() or "") == "")
+        end
+        pcall(refs.input.SetFocus, refs.input)
+    end
+    UI.Refresh()
+    UI.UpdateLauncher()
+    return true
+end

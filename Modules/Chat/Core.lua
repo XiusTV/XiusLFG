@@ -733,19 +733,11 @@ local function UnregisterCapture()
     State.capturing = false
 end
 
-local function WantsLFGWhispers()
-    return rootNS.Fn and rootNS.Fn.IsFeatureEnabled and rootNS.Fn.IsFeatureEnabled("whisperList") and true or false
-end
-
 function Fn.ApplyEnabled()
     if Fn.IsEnabled() then
         RegisterCapture()
     else
         UnregisterCapture()
-        if eventFrame and WantsLFGWhispers() then
-            pcall(eventFrame.RegisterEvent, eventFrame, "CHAT_MSG_WHISPER")
-            pcall(eventFrame.RegisterEvent, eventFrame, "CHAT_MSG_WHISPER_INFORM")
-        end
         if ns.UI and ns.UI.Hide then
             ns.UI.Hide()
         end
@@ -758,10 +750,6 @@ end
 local function OnChatEvent(event, ...)
     if Fn.IsEnabled() and ns.History and ns.History.Ingest then
         ns.History.Ingest(event, ...)
-    end
-    if (event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_WHISPER_INFORM")
-        and rootNS.Whispers and rootNS.Whispers.OnChatEvent then
-        rootNS.Whispers.OnChatEvent(event, ...)
     end
 end
 

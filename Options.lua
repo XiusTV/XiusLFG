@@ -66,9 +66,6 @@ end
 
 local function Apply()
     Fn.ApplyLive()
-    if ns.Details and ns.Details.ApplySettings then
-        ns.Details.ApplySettings()
-    end
 end
 
 local function RefreshPage(subTab)
@@ -131,13 +128,6 @@ end
 
 local function BuildFeaturesTab(api, db)
     api:AddSection("Group Finder")
-    api:AddDropdown("Whispers list below Group Finder", ENABLE_ITEMS, function()
-        return Fn.IsFeatureEnabled("whisperList")
-    end, function(value)
-        Fn.SetFeature("whisperList", value)
-        Apply()
-    end, "Shows an inbox pane for LFG-related whispers beside browse results.")
-
     api:AddDropdown("Hide listing shortcut", HIDE_MOD_ITEMS, function()
         return db.hideListingModifier or "CTRL"
     end, function(value)
@@ -145,29 +135,12 @@ local function BuildFeaturesTab(api, db)
         Apply()
     end, "Modifier plus left-click on a listing to hide it for this session.")
 
-    api:AddDropdown("Chat and group details panel", DETAILS_ITEMS, function()
-        return DetailsMode(db)
-    end, function(value)
-        SetDetailsMode(db, value)
-    end, "Side panel roster and listing note; full mode includes whisper chat.")
-
     api:AddDropdown("Send custom whisper with invite", ENABLE_ITEMS, function()
         return Fn.IsFeatureEnabled("inviteWhisper")
     end, function(value)
         Fn.SetFeature("inviteWhisper", value)
         Apply()
     end, "Sends the recruit template when you invite a solo player from browse.")
-
-    api:AddSection("Layout")
-    api:AddCheckbox("Detach chat from main window", function()
-        return db.keepDetailsOpen and true or false
-    end, function(value)
-        db.keepDetailsOpen = value and true or false
-        if ns.Details and ns.Details.SetDetached then
-            ns.Details.SetDetached(db.keepDetailsOpen)
-        end
-        Apply()
-    end, "Parents the details panel to the screen so it stays open while resizing the finder.")
 
     api:AddSection("Actions")
     api:AddButtonGroup({

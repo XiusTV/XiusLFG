@@ -407,100 +407,7 @@ function H.GetSidePlacement(finder, width, wantedW, minW)
     return onLeft, max(minW, min(wantedW, floor(room)))
 end
 
-function H.GetWhispersBelowHeight(finder, height)
-    local ui = _G.UIParent
-    local top = Fn.Num(finder:GetTop())
-    local sBottom = ui and Fn.Num(ui:GetBottom())
-    if not top or not sBottom then
-        return nil
-    end
-    local uScale = Fn.Num(ui:GetEffectiveScale()) or 1
-    local fScale = Fn.Num(finder:GetEffectiveScale()) or 1
-    local ratio = fScale > 0 and (uScale / fScale) or 1
-    local room = floor(top - sBottom * ratio - WHISPER_GAP - 12) - height
-    if room >= WHISPER_MIN_H then
-        return min(room, WHISPER_MAX_H)
-    end
-    return nil
-end
-
 function Browse.SyncSidePanels()
-    local finder = parentFrame or _G.LFGParentFrame
-    local browseOpen = finder and finder:IsVisible() and mainFrame and mainFrame:IsVisible()
-    local details = ns.Details
-    local whispers = ns.Whispers
-
-    local wFrame = whispers and whispers.GetFrame and whispers.GetFrame()
-    local showWhispers = browseOpen and Fn.IsFeatureEnabled("whisperList") and wFrame and wFrame:IsShown()
-
-    local dFrame = details and details.GetFrame and details.GetFrame()
-    local isDetached = details and details.IsDetached and details.IsDetached()
-    local detailsVisible = browseOpen and Fn.IsFeatureEnabled("detailsPanel") and selectedEntry ~= nil
-    if details and dFrame and not isDetached then
-        if not detailsVisible and dFrame:IsShown() then
-            dFrame:Hide()
-        elseif detailsVisible and not dFrame:IsShown() then
-            dFrame:Show()
-        end
-    end
-    local showDetails = detailsVisible and not isDetached and dFrame and dFrame:IsShown()
-
-    if not browseOpen or not finder or Fn.InCombatLocked() then
-        return
-    end
-    local width, height = finder:GetSize()
-    width, height = Fn.Num(width) or DEFAULT_W, Fn.Num(height) or DEFAULT_H
-
-    local belowH = showWhispers and H.GetWhispersBelowHeight(finder, height) or nil
-    local sideWhispers = showWhispers and not belowH
-
-    if belowH and wFrame then
-        wFrame:SetParent(mainFrame)
-        wFrame:ClearAllPoints()
-        wFrame:SetPoint("TOPLEFT", finder, "BOTTOMLEFT", 0, -WHISPER_GAP)
-        local fitted = whispers.GetFittedHeight and whispers.GetFittedHeight(belowH) or belowH
-        wFrame:SetSize(width, max(WHISPER_MIN_H, min(belowH, fitted)))
-    end
-
-    if not (sideWhispers or showDetails) then
-        return
-    end
-
-    local wantedW = sideWhispers and WHISPER_SIDE_W or DETAIL_WIDTH
-    local minW = sideWhispers and WHISPER_SIDE_MIN_W or DETAIL_MIN_W
-    local onLeft, sideW = H.GetSidePlacement(finder, width, wantedW, minW)
-    local side = onLeft and "RIGHT" or "LEFT"
-    local edge = onLeft and "LEFT" or "RIGHT"
-    local offset = onLeft and -DETAIL_SIDE_GAP or DETAIL_TAB_GAP
-    local split = sideWhispers and showDetails
-
-    if sideWhispers and wFrame then
-        wFrame:SetParent(mainFrame)
-        wFrame:ClearAllPoints()
-        wFrame:SetPoint("TOP" .. side, finder, "TOP" .. edge, offset, 0)
-        local maxSideH = split and floor(height / 2 - 3) or height
-        local fitted = whispers.GetFittedHeight and whispers.GetFittedHeight(maxSideH) or maxSideH
-        wFrame:SetSize(sideW, max(WHISPER_MIN_H, min(maxSideH, fitted)))
-    end
-
-    if showDetails and dFrame then
-        dFrame:SetParent(mainFrame)
-        dFrame:ClearAllPoints()
-        if split then
-            dFrame:SetPoint("TOP" .. side, finder, edge, offset, -3)
-        else
-            dFrame:SetPoint("TOP" .. side, finder, "TOP" .. edge, offset, 0)
-        end
-        local infoOnly = details.IsInfoOnly and details.IsInfoOnly()
-        local layoutH = split and floor(height / 2 - 3) or height
-        if not infoOnly then
-            dFrame:SetPoint("BOTTOM" .. side, finder, "BOTTOM" .. edge, offset, 0)
-        end
-        dFrame:SetWidth(sideW)
-        if details.SetLayoutHeight then
-            details.SetLayoutHeight(layoutH, true)
-        end
-    end
 end
 
 function H.DeferAfterCombat(key, fn)
@@ -602,7 +509,9 @@ function H.AttachFinderDragging(finder)
     handle:SetPoint("TOPLEFT", finder, "TOPLEFT", 76, -4)
     handle:SetPoint("TOPRIGHT", finder, "TOPRIGHT", -42, -4)
     handle:SetHeight(24)
-    handle:SetFrameLevel((Fn.Num(finder:GetFrameLevel()) or 1) + 15)
+    -- Stay behind XiusLFGBrowsePanel (+10) so top bar buttons (Clear, <, All, Groups, Players, Refresh)
+    -- are never intercepted by the drag handle.
+    handle:SetFrameLevel(max(1, (Fn.Num(finder:GetFrameLevel()) or 1) + 2))
     handle:RegisterForDrag("LeftButton")
     handle:EnableMouse(false)
 
@@ -868,101 +777,138 @@ function H.BuildGroupRoleList(entry)
     return list
 end
 
-function H.UpdateGroupBadges(row, entry)
-    local total = Fn.Num(entry.numMembers)
-    local isSummary = total and total > 10
-    local list = not isSummary and H.BuildGroupRoleList(entry) or H.emptyList
-    local count = isSummary and total or max(total or 0, #list)
-    local largeGroup = not isSummary and count > 5
+local rowMeta = setmetatable({}, { __mode = "k" })
 
-    for i = 1, 5 do
-        row.comp[i]:Hide()
+function H.FormatCompositionTag(entry)
+    if not entry then
+        return ""
     end
-    for i = 1, 10 do
-        row.largeComp[i]:Hide()
-    end
-    for i = 1, 3 do
-        row.summaryComp[i]:Hide()
-    end
-
-    if isSummary then
-        row.roleBar:SetSize(3 * 36, 36)
+    if entry.isGroup then
         local counts = entry.roleCounts or {}
-        for i, key in ipairs(ROLE_KEYS) do
-            local badge = row.summaryComp[i]
-            badge:SetRole(key, nil, true)
-            local c = Fn.Num(counts[key])
-            badge.count:SetText(c and tostring(c) or "—")
-            badge:Show()
+        local openings = entry.openings or {}
+        local tHave = Fn.Num(counts.TANK) or 0
+        local hHave = Fn.Num(counts.HEALER) or 0
+        local dHave = Fn.Num(counts.DAMAGER) or 0
+        local tNeed = Fn.Num(openings.TANK) or 0
+        local hNeed = Fn.Num(openings.HEALER) or 0
+        local dNeed = Fn.Num(openings.DAMAGER) or 0
+        if (tHave + hHave + dHave) > 0 or (tNeed + hNeed + dNeed) > 0 then
+            local tMax = max(tHave, tHave + tNeed)
+            local hMax = max(hHave, hHave + hNeed)
+            local dMax = max(dHave, dHave + dNeed)
+            if tMax == 0 and hMax == 0 and dMax == 0 then
+                local needs = {}
+                if openings.TANK then needs[#needs + 1] = "|cff66B2FFTank|r" end
+                if openings.HEALER then needs[#needs + 1] = "|cff5CE675Heal|r" end
+                if openings.DAMAGER then needs[#needs + 1] = "|cffFF7359DPS|r" end
+                if #needs > 0 then
+                    return "|cffD8CCA8Needs:|r " .. table.concat(needs, ", ")
+                end
+            else
+                return format("|cff66B2FFT:|r %d/%d · |cff5CE675H:|r %d/%d · |cffFF7359D:|r %d/%d",
+                    tHave, tMax, hHave, hMax, dHave, dMax)
+            end
         end
-    elseif largeGroup then
-        row.roleBar:SetSize(5 * 18, 34)
-        local shown = min(10, #list)
-        for i = 1, shown do
-            local badge = row.largeComp[i]
-            badge:SetRole(list[i].role, list[i].class, true)
-            badge:Show()
+        local needs = {}
+        if openings.TANK then needs[#needs + 1] = "|cff66B2FFTank|r" end
+        if openings.HEALER then needs[#needs + 1] = "|cff5CE675Heal|r" end
+        if openings.DAMAGER then needs[#needs + 1] = "|cffFF7359DPS|r" end
+        if #needs > 0 then
+            return "|cffD8CCA8Needs:|r " .. table.concat(needs, ", ")
         end
+        local num = Fn.Num(entry.numMembers) or Fn.Num(entry.memberCount)
+        return num and format("|cffF0E6D2%d members|r", num) or "|cffF0E6D2Group|r"
     else
-        row.roleBar:SetSize(5 * 22, 23)
-        local shown = min(5, #list)
-        for i = 1, shown do
-            local badge = row.comp[i]
-            badge:SetRole(list[i].role, list[i].class, true)
-            badge:Show()
-        end
+        local roles = entry.roles or (entry.leader and entry.leader.roles) or {}
+        local parts = {}
+        if roles.TANK then parts[#parts + 1] = "|cff66B2FFTank|r" end
+        if roles.HEALER then parts[#parts + 1] = "|cff5CE675Heal|r" end
+        if roles.DAMAGER then parts[#parts + 1] = "|cffFF7359DPS|r" end
+        return #parts > 0 and table.concat(parts, " |cff8C6F3F·|r ") or "|cffF0E6D2Solo|r"
     end
 end
 
-function H.UpdatePlayerBadges(row, entry)
-    for i = 1, 5 do
-        row.comp[i]:Hide()
-    end
-    for i = 1, 10 do
-        row.largeComp[i]:Hide()
-    end
-    for i = 1, 3 do
-        row.summaryComp[i]:Hide()
-    end
-
-    row.roleBar:SetSize(3 * 38, 23)
-    local roles = entry.roles or (entry.leader and entry.leader.roles) or {}
-    local classFile = entry.class or (entry.leader and entry.leader.class)
-    for i, key in ipairs(ROLE_KEYS) do
-        local badge = row.playerBadges[i]
-        if roles[key] then
-            badge:SetRole(key, classFile, false)
-            badge:Show()
-        else
-            badge:Hide()
-        end
-    end
-end
-
-function H.UpdateRowAction(row, entry, leader)
-    local btn = row.action
-    if not btn then
+function H.UpdateRowCompositionIcons(meta, entry)
+    if not meta then
         return
     end
-    btn._entry = entry
-    btn._leader = leader
-    if row.joinIcon then
-        row.joinIcon:SetShown(entry.isGroup == true)
+    if entry.isGroup then
+        local counts = entry.roleCounts or {}
+        local openings = entry.openings or {}
+        for i, key in ipairs(ROLE_KEYS) do
+            local slot = meta.groupRoleSlots and meta.groupRoleSlots[i]
+            if slot then
+                local have = Fn.Num(counts[key]) or 0
+                local need = Fn.Num(openings[key]) or 0
+                local maxC = max(have, have + need)
+                slot.icon:Show()
+                slot.count:SetText(format("%d/%d", have, maxC))
+                slot.count:SetTextColor(need > 0 and 1 or 0.90, need > 0 and 0.92 or 0.86, need > 0 and 0.55 or 0.78)
+                slot.count:Show()
+                slot.icon:SetAlpha((have > 0 or need > 0) and 1 or 0.45)
+            end
+        end
+        if meta.playerRoleIcons then
+            for i = 1, 3 do meta.playerRoleIcons[i]:Hide() end
+        end
+    else
+        if meta.groupRoleSlots then
+            for i = 1, 3 do
+                meta.groupRoleSlots[i].icon:Hide()
+                meta.groupRoleSlots[i].count:Hide()
+            end
+        end
+        local roles = entry.roles or (entry.leader and entry.leader.roles) or {}
+        local activeKeys = {}
+        for _, key in ipairs(ROLE_KEYS) do
+            if roles[key] then
+                activeKeys[#activeKeys + 1] = key
+            end
+        end
+        if #activeKeys == 0 then
+            activeKeys[1] = "DAMAGER"
+        end
+        local iconSize, gap = 16, 6
+        local totalW = #activeKeys * iconSize + (#activeKeys - 1) * gap
+        local startX = -floor(totalW / 2) + floor(iconSize / 2)
+        for i = 1, 3 do
+            local tex = meta.playerRoleIcons and meta.playerRoleIcons[i]
+            if tex then
+                local key = activeKeys[i]
+                if key then
+                    Style.SetRoleGlyph(tex, key, false)
+                    tex:ClearAllPoints()
+                    tex:SetPoint("CENTER", meta.compPill, "CENTER", startX + (i - 1) * (iconSize + gap), 0)
+                    tex:Show()
+                else
+                    tex:Hide()
+                end
+            end
+        end
     end
-    if row.inviteTex then
-        row.inviteTex:SetShown(entry.isGroup ~= true)
+end
+
+function H.SyncRowActionVisibility(row)
+    local meta = rowMeta[row]
+    if not meta then
+        return
     end
-    local enabled = not (entry.isDelisted or entry.hasSelf or Browse.ChatRestricted())
-    btn:SetEnabled(enabled)
-    local icon = entry.isGroup and row.joinIcon or row.inviteTex
-    if icon then
-        icon:SetAlpha(enabled and 1 or 0.35)
+    local ent = meta.entry
+    local show = ent ~= nil and not ent.isDelisted and not ent.hasSelf
+    if meta.whisperBtn then
+        meta.whisperBtn:SetShown(show and true or false)
     end
-    btn:Show()
+    if meta.requestBtn then
+        meta.requestBtn:SetShown(show and true or false)
+    end
 end
 
 function H.UpdateRow(row, entry, rowIndex, hideGroupLevels, contentWidth)
     row.entry = entry
+    local meta = rowMeta[row]
+    if meta then
+        meta.entry = entry
+    end
     if not entry then
         row:Hide()
         return
@@ -970,20 +916,26 @@ function H.UpdateRow(row, entry, rowIndex, hideGroupLevels, contentWidth)
     row:Show()
 
     local striped = (rowIndex % 2) == 0
-    row.fill:SetColorTexture(C.rowTint[1], C.rowTint[2], C.rowTint[3], striped and 0.055 or 0.022)
+    local zebra = striped and C.rowEven or C.rowOdd
+    row.fill:SetColorTexture(zebra[1], zebra[2], zebra[3], zebra[4] or 0.96)
 
     local leader = entry.leader
     local name = Fn.Text(entry.name) or (leader and Fn.Text(leader.name)) or "?"
     local classFile = entry.class or (leader and leader.class)
-    local displayName = name .. (entry.hasSelf and " (you)" or "")
+    local cr, cg, cb = Style.ClassColorRGB(classFile)
+    if not classFile then
+        cr, cg, cb = 1, 209 / 255, 0
+    end
+    local selfTag = entry.hasSelf and (entry.isGroup and " |cffFFD100[Your Group]|r" or " |cffFFD100[You]|r") or ""
+    local displayName = name .. selfTag
     row.name:SetText(displayName)
-    if entry.isDelisted then
-        row.name:SetTextColor(0.5, 0.5, 0.5)
-    else
-        row.name:SetTextColor(Style.ClassColorRGB(classFile))
+    row.name:SetTextColor(cr, cg, cb)
+    if meta and meta.classBar then
+        meta.classBar:SetColorTexture(cr, cg, cb, 0.98)
     end
 
     row.activity:SetText(H.ActivityLabel(entry))
+    row.activity:SetTextColor(unpack(C.textActivity))
 
     local noteText = Filters.GetListingNote(entry)
     local hasNote = noteText ~= nil and noteText ~= ""
@@ -997,53 +949,72 @@ function H.UpdateRow(row, entry, rowIndex, hideGroupLevels, contentWidth)
     if entry.isGroup then
         local num = hideGroupLevels and entry.memberCount or (entry.level or (leader and leader.level))
         row.level:SetText(num and tostring(num) or "—")
-        for i = 1, 3 do
-            row.playerBadges[i]:Hide()
-        end
-        H.UpdateGroupBadges(row, entry)
     else
         row.level:SetText(entry.level and tostring(entry.level) or "—")
-        H.UpdatePlayerBadges(row, entry)
+    end
+    row.level:SetTextColor(unpack(C.textLevel))
+
+    if meta then
+        H.UpdateRowCompositionIcons(meta, entry)
+    end
+
+    local enabled = not (entry.isDelisted or entry.hasSelf or Browse.ChatRestricted())
+    local reqW, whispW = 68, 68
+    if meta and meta.requestBtn then
+        meta.requestBtn:SetEnabled(enabled)
+        local reqText = entry.isDelisted and "Delisted" or (entry.isGroup and "Request" or "Invite")
+        reqW = Style.SetButtonText(meta.requestBtn, reqText, 68, 22)
+        if meta.requestLbl then
+            meta.requestLbl:SetTextColor(enabled and 1 or 0.72, enabled and 0.84 or 0.66, enabled and 0.20 or 0.55)
+        end
+    end
+    if meta and meta.whisperBtn then
+        meta.whisperBtn:SetEnabled(enabled)
+        whispW = Style.FitButtonWidth(meta.whisperBtn, 68, 22)
+        if meta.whisperLbl then
+            meta.whisperLbl:SetTextColor(enabled and 0.95 or 0.72, enabled and 0.92 or 0.68, enabled and 0.84 or 0.60)
+        end
     end
 
     -- Responsive column placement within contentWidth
-    local w = max(240, contentWidth or 420)
-    local actionW = 28
-    local roleBarW = 114
-    local levelW = 36
-    local rolesX = w - actionW - roleBarW - 6
-    local levelX = rolesX - levelW - 4
-    local leftW = max(100, levelX - 12)
+    local w = max(320, contentWidth or 680)
+    local actionW = max(152, reqW + whispW + 18)
+    local levelW = 40
+    local compW = 166
+    local levelX = w - actionW - levelW - 8
+    local compX = levelX - compW - 8
+    local leftW = max(120, compX - 16)
 
     row.name:ClearAllPoints()
-    row.name:SetPoint("TOPLEFT", 8, -5)
+    row.name:SetPoint("TOPLEFT", 10, -5)
     row.name:SetWidth(leftW)
 
     row.activity:ClearAllPoints()
-    row.activity:SetPoint("TOPLEFT", 8, -24)
-    row.activity:SetWidth(max(100, rolesX - 14))
+    row.activity:SetPoint("TOPLEFT", 10, -24)
+    row.activity:SetWidth(leftW)
 
     if hasNote then
         row.noteIcon:ClearAllPoints()
-        row.noteIcon:SetPoint("TOPLEFT", 8, -43)
+        row.noteIcon:SetPoint("TOPLEFT", 10, -43)
         row.note:ClearAllPoints()
         row.note:SetPoint("TOPLEFT", 28, -42)
-        row.note:SetPoint("TOPRIGHT", -8, -42)
+        row.note:SetPoint("TOPRIGHT", -12, -42)
+    end
+
+    if meta and meta.compPill then
+        meta.compPill:ClearAllPoints()
+        meta.compPill:SetPoint("LEFT", row, "LEFT", compX, hasNote and 6 or 0)
+        meta.compPill:SetSize(compW, 20)
     end
 
     row.level:ClearAllPoints()
-    row.level:SetPoint("TOPLEFT", levelX, -13)
+    row.level:SetPoint("LEFT", row, "LEFT", levelX, hasNote and 6 or 0)
     row.level:SetWidth(levelW)
 
-    row.roleBar:ClearAllPoints()
-    row.roleBar:SetPoint("LEFT", row, "LEFT", rolesX, hasNote and 6 or 0)
+    H.SyncRowActionVisibility(row)
 
-    H.UpdateRowAction(row, entry, leader)
-
-    if type(row.DesaturateHierarchy) == "function" then
-        pcall(row.DesaturateHierarchy, row, entry.isDelisted and 1 or 0)
-    end
-    row:SetAlpha(entry.isDelisted and 0.25 or 1)
+    -- Keep all rows crisp and legible (minimum 0.80 alpha for delisted/own listings)
+    row:SetAlpha((entry.isDelisted or entry.hasSelf) and 0.85 or 1)
 end
 
 function H.ShowRowTooltip(row)
@@ -1082,6 +1053,19 @@ function H.ShowRowTooltip(row)
     if noteText then
         tt:AddLine(noteText, 0.94, 0.83, 0.53, true)
     end
+    if ent.isGroup and type(ent.members) == "table" and #ent.members > 0 then
+        tt:AddLine(" ")
+        tt:AddLine("Group Roster:", 1, 209 / 255, 0)
+        for i = 1, min(10, #ent.members) do
+            local m = ent.members[i]
+            if type(m) == "table" then
+                local mName = Fn.Text(m.name) or "?"
+                local mLvl = Fn.Num(m.level)
+                local mr, mg, mb = Style.ClassColorRGB(m.class)
+                tt:AddDoubleLine(mName, mLvl and ("Lv " .. tostring(mLvl)) or "", mr, mg, mb, 0.88, 0.84, 0.74)
+            end
+        end
+    end
 
     local area = (leader and Fn.Text(leader.areaName)) or Fn.Text(ent.areaName)
     local prox = Proximity and Proximity.Get and Proximity.Get(area, ent.activityIDs, ent.activities or { ent.activity })
@@ -1119,24 +1103,13 @@ end
 
 function H.OpenListingWhisper(ent)
     if not ent or Browse.ChatRestricted() then
-        return
+        return false
     end
     local target = Fn.Text(ent.name) or (ent.leader and Fn.Text(ent.leader.name))
     if not target then
-        return
+        return false
     end
-    if Fn.IsFeatureEnabled("detailsPanel") and not Fn.OptionsDB().detailsPanelInfoOnly
-        and ns.Details and ns.Details.Show then
-        selectedEntry = ent
-        ns.Details.Show(ent)
-        Browse.RefreshSelectionHighlight()
-        Browse.SyncSidePanels()
-        if ns.Details.FocusReply then
-            ns.Details.FocusReply()
-        end
-    elseif type(_G.ChatFrame_SendTell) == "function" then
-        pcall(_G.ChatFrame_SendTell, target)
-    end
+    return Fn.OpenWhisper(target)
 end
 
 function H.ShowListingContextMenu(row, ent)
@@ -1201,6 +1174,37 @@ function H.ShowListingContextMenu(row, ent)
     end)
 end
 
+local function MakeFlatButton(parent, text, w, h, borderColor, textColor)
+    local btn = CreateFrame("Button", nil, parent, _G.BackdropTemplateMixin and "BackdropTemplate" or nil)
+    btn:SetSize(w, h)
+    if btn.SetBackdrop then
+        Fn.GuardBackdrop(btn)
+        btn:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Buttons\\WHITE8X8",
+            tile = false,
+            edgeSize = 1,
+            insets = { left = 1, right = 1, top = 1, bottom = 1 },
+        })
+        btn:SetBackdropColor(0.145, 0.125, 0.100, 0.96)
+        btn:SetBackdropBorderColor(unpack(borderColor or C.paneBorder))
+    end
+    local lbl = Style.Label(btn, text, "GameFontHighlightSmall")
+    lbl:SetPoint("CENTER", 0, 0)
+    if textColor then
+        lbl:SetTextColor(unpack(textColor))
+    else
+        lbl:SetTextColor(unpack(C.textActivity))
+    end
+    btn:SetScript("OnEnter", function(self)
+        if self.SetBackdropColor then self:SetBackdropColor(0.24, 0.195, 0.14, 0.98) end
+    end)
+    btn:SetScript("OnLeave", function(self)
+        if self.SetBackdropColor then self:SetBackdropColor(0.145, 0.125, 0.100, 0.96) end
+    end)
+    return btn, lbl
+end
+
 function H.AcquireRow(scrollContent, rows, index)
     local row = rows[index]
     if row then
@@ -1222,10 +1226,17 @@ function H.AcquireRow(scrollContent, rows, index)
     row.selection:SetColorTexture(unpack(C.rowSelected))
     row.selection:Hide()
 
-    row.marker = row:CreateTexture(nil, "ARTWORK")
-    row.marker:SetPoint("TOPLEFT")
-    row.marker:SetPoint("BOTTOMLEFT")
-    row.marker:SetWidth(2)
+    -- 2px left class-color accent bar
+    local classBar = row:CreateTexture(nil, "ARTWORK")
+    classBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -1)
+    classBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 1)
+    classBar:SetWidth(2)
+    classBar:SetColorTexture(0.6, 0.6, 0.6, 0.9)
+
+    row.marker = row:CreateTexture(nil, "ARTWORK", nil, 1)
+    row.marker:SetPoint("TOPLEFT", row, "TOPLEFT", 2, -1)
+    row.marker:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 2, 1)
+    row.marker:SetWidth(1)
     row.marker:SetColorTexture(unpack(C.rowMarker))
     row.marker:Hide()
 
@@ -1252,11 +1263,7 @@ function H.AcquireRow(scrollContent, rows, index)
         end
         if button == "LeftButton" then
             selectedEntry = ent
-            if Fn.IsFeatureEnabled("detailsPanel") and ns.Details and ns.Details.Show then
-                ns.Details.Show(ent)
-            end
             Browse.RefreshSelectionHighlight()
-            Browse.SyncSidePanels()
         end
     end)
 
@@ -1292,55 +1299,49 @@ function H.AcquireRow(scrollContent, rows, index)
     row.level:SetJustifyH("CENTER")
     row.level:SetTextColor(unpack(C.textLevel))
 
-    row.roleBar = CreateFrame("Frame", nil, row)
-    row.roleBar:SetSize(114, 23)
-
-    row.comp = {}
-    for i = 1, 5 do
-        local badge = Style.CreateRoleBadge(row.roleBar, 22)
-        badge:SetPoint("LEFT", (i - 1) * 22, 0)
-        badge:Hide()
-        row.comp[i] = badge
+    -- Compact role-icon composition / roles pill
+    local compPill = CreateFrame("Frame", nil, row, _G.BackdropTemplateMixin and "BackdropTemplate" or nil)
+    compPill:SetSize(166, 22)
+    if compPill.SetBackdrop then
+        Fn.GuardBackdrop(compPill)
+        compPill:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Buttons\\WHITE8X8",
+            tile = false,
+            edgeSize = 1,
+            insets = { left = 1, right = 1, top = 1, bottom = 1 },
+        })
+        compPill:SetBackdropColor(0.095, 0.085, 0.072, 0.95)
+        compPill:SetBackdropBorderColor(unpack(C.paneBorder))
     end
-
-    row.largeComp = {}
-    for i = 1, 10 do
-        local badge = Style.CreateRoleBadge(row.roleBar, 16)
-        local col = (i - 1) % 5
-        local yOff = i <= 5 and 9 or -9
-        badge:SetPoint("LEFT", col * 18, yOff)
-        badge:Hide()
-        row.largeComp[i] = badge
+    local groupRoleSlots = {}
+    for i, key in ipairs(ROLE_KEYS) do
+        local xOff = 8 + (i - 1) * 52
+        local icon = compPill:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(14, 14)
+        icon:SetPoint("LEFT", compPill, "LEFT", xOff, 0)
+        Style.SetRoleGlyph(icon, key, false)
+        local cnt = Style.Label(compPill, "0/0", "GameFontHighlightSmall")
+        cnt:SetPoint("LEFT", icon, "RIGHT", 3, 0)
+        cnt:SetJustifyH("LEFT")
+        cnt:SetWordWrap(false)
+        groupRoleSlots[i] = { icon = icon, count = cnt }
     end
-
-    row.summaryComp = {}
+    local playerRoleIcons = {}
     for i = 1, 3 do
-        local badge = Style.CreateRoleBadge(row.roleBar, 22)
-        badge:SetPoint("TOPLEFT", (i - 1) * 36, 0)
-        badge.count = Style.Label(badge, "—", "XiusLFGListingActivityFont")
-        badge.count:SetPoint("TOP", badge, "BOTTOM", 0, -1)
-        badge.count:SetSize(24, 14)
-        badge.count:SetJustifyH("CENTER")
-        badge.count:SetTextColor(unpack(C.textLevel))
-        badge:Hide()
-        row.summaryComp[i] = badge
+        local pIcon = compPill:CreateTexture(nil, "ARTWORK")
+        pIcon:SetSize(16, 16)
+        pIcon:Hide()
+        playerRoleIcons[i] = pIcon
     end
 
-    row.playerBadges = {}
-    for i = 1, 3 do
-        local badge = Style.CreateRoleBadge(row.roleBar, 22)
-        badge:SetPoint("LEFT", (i - 1) * 38, 0)
-        badge:Hide()
-        row.playerBadges[i] = badge
-    end
-
-    local actBtn = CreateFrame("Button", nil, row)
-    actBtn:SetSize(19, 19)
-    actBtn:SetPoint("RIGHT", -8, 0)
-    actBtn:RegisterForClicks("LeftButtonUp")
-    actBtn:SetMotionScriptsWhileDisabled(true)
-    actBtn:SetScript("OnClick", function(self)
-        local ent = self._entry
+    -- Always-visible XiusCore-style Whisper & Request/Invite action buttons (22px height, generous width)
+    local reqBtn, reqLbl = Style.CreateBlizzardButton(row, "Request", 68, 22)
+    reqBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    reqBtn:RegisterForClicks("LeftButtonUp")
+    reqBtn:SetScript("OnClick", function()
+        local meta = rowMeta[row]
+        local ent = meta and meta.entry
         if not ent then
             return
         end
@@ -1349,46 +1350,43 @@ function H.AcquireRow(scrollContent, rows, index)
                 ns.Requests.Start(ent)
             end
         else
-            local ldr = self._leader
-            local target = Fn.Text(ent.name) or (ldr and Fn.Text(ldr.name))
+            local target = Fn.Text(ent.name) or (ent.leader and Fn.Text(ent.leader.name))
             if ns.Requests and ns.Requests.InvitePlayer and target then
                 ns.Requests.InvitePlayer(target, ent)
             end
         end
     end)
 
-    row.joinIcon = Style.CreateJoinRequestIcon(actBtn, 16)
-    row.joinIcon:Hide()
-
-    row.inviteTex = actBtn:CreateTexture(nil, "ARTWORK")
-    row.inviteTex:SetPoint("CENTER")
-    row.inviteTex:SetSize(14, 14)
-    if Style.HasAtlas("common-button-list-plus") then
-        row.inviteTex:SetAtlas("common-button-list-plus", false)
-    else
-        row.inviteTex:SetTexture("Interface\\Buttons\\UI-PlusButton-Up")
-    end
-    row.inviteTex:Hide()
-
-    Style.AddContactFeedback(actBtn, row.joinIcon, 19 / 23)
-    Style.AddContactFeedback(actBtn, row.inviteTex, 19 / 23)
-    H.AttachTooltip(actBtn, function()
-        local ent = row.entry
-        return (ent and ent.isGroup) and "Request to join" or "Invite"
-    end, function()
-        local ent = row.entry
-        if ent and ent.isGroup then
-            return "Send your custom invite whisper to this group."
+    local whispBtn, whispLbl = Style.CreateSecondaryButton(row, "Whisper", 68, 22)
+    whispBtn:SetPoint("RIGHT", reqBtn, "LEFT", -4, 0)
+    whispBtn:RegisterForClicks("LeftButtonUp")
+    whispBtn:SetScript("OnClick", function()
+        local meta = rowMeta[row]
+        local ent = meta and meta.entry
+        if ent then
+            H.OpenListingWhisper(ent)
         end
-        return "Invite this player to your group. Also sends your recruitment whisper when enabled in Options."
     end)
+
+    local meta = {
+        classBar = classBar,
+        compPill = compPill,
+        groupRoleSlots = groupRoleSlots,
+        playerRoleIcons = playerRoleIcons,
+        whisperBtn = whispBtn,
+        whisperLbl = whispLbl,
+        requestBtn = reqBtn,
+        requestLbl = reqLbl,
+        hovered = false,
+        selected = false,
+    }
+    rowMeta[row] = meta
 
     row:SetScript("OnEnter", H.ShowRowTooltip)
     row:SetScript("OnLeave", H.HideRowTooltip)
     row:HookScript("OnHide", H.HideRowTooltip)
     row:HookScript("OnClick", H.HideRowTooltip)
 
-    row.action = actBtn
     rows[index] = row
     return row
 end
@@ -1819,6 +1817,11 @@ function Browse.RefreshSelectionHighlight()
                 and row.entry.isGroup == selectedEntry.isGroup
             row.selection:SetShown(sel and true or false)
             row.marker:SetShown(sel and true or false)
+            local meta = rowMeta[row]
+            if meta then
+                meta.selected = sel and true or false
+                H.SyncRowActionVisibility(row)
+            end
         end
     end
     Tint(groupsPane)
@@ -1924,16 +1927,17 @@ function H.ClearFilters()
     if maxLevelEdit then
         maxLevelEdit:SetText("")
     end
-    if playersPane then
-        H.RefreshPlayerRoleFilterIcons(playersPane)
+    if browseHost and browseHost.CategoryDropdown and browseHost.CategoryDropdown.ValueReset then
+        pcall(browseHost.CategoryDropdown.ValueReset, browseHost.CategoryDropdown)
     end
+    if browseHost and browseHost.ActivityDropdown and browseHost.ActivityDropdown.ValueReset then
+        pcall(browseHost.ActivityDropdown.ValueReset, browseHost.ActivityDropdown)
+    end
+    H.RefreshSidebarToggles()
     H.UpdatePlaystyleText()
     Browse.UpdateClassButtons()
-    if groupsPane then
-        H.RefreshGroupRoleFilterIcons(groupsPane)
-    end
     H.UpdateClearButton()
-    Browse.Refresh()
+    Browse.Refresh(true)
 end
 
 function H.SaveLevels()
@@ -1945,59 +1949,64 @@ function H.SaveLevels()
     Browse.Refresh()
 end
 
-function H.LayoutPlaystyleFilter()
-    if not playstyleDropDown or not mainFrame then
-        return
-    end
-    local panelW = Fn.Num(mainFrame:GetWidth()) or 0
-    if panelW > 0 and panelW < 560 then
-        playstyleDropDown:Hide()
-        if Fn.InCombatLocked() then
-            H.DeferAfterCombat("XiusLFG_LayoutPlaystyle", H.LayoutPlaystyleFilter)
-        end
-        return
-    end
-    if Fn.InCombatLocked() then
-        H.DeferAfterCombat("XiusLFG_LayoutPlaystyle", H.LayoutPlaystyleFilter)
-        return
-    end
-    playstyleDropDown:Show()
-    local browse = browseHost
-    local activity = browse and browse.ActivityDropdown
-    local refresh = browse and browse.RefreshButton
-    local optionsBtn = browse and browse.OptionsButton
-    if not (activity and refresh) then
-        return
-    end
-    if not refreshBtnOrigPoints then
-        refreshBtnOrigPoints = {}
-        for i = 1, refresh:GetNumPoints() do
-            refreshBtnOrigPoints[i] = { refresh:GetPoint(i) }
-        end
-    end
-    local actH = Fn.Num(activity:GetHeight())
-    local actScale = Fn.Num(activity:GetScale())
-    if actH then
-        playstyleDropDown:SetHeight(actH)
-    end
-    if actScale and actScale > 0 then
-        playstyleDropDown:SetScale(actScale)
-    end
-    local left = Fn.Num(activity:GetRight())
-    local right = optionsBtn and Fn.Num(optionsBtn:GetLeft())
-    local refW = Fn.Num(refresh:GetWidth()) or 24
-    local avail = left and right and (right - left - 2 * SEARCH_CONTROL_GAP - 9 - refW)
-    playstyleDropDown:SetWidth(avail and max(100, min(150, floor(avail))) or 150)
+local SIDEBAR_W = 220
+local SIDEBAR_COLLAPSED_W = 28
+local FEED_BAR_H = 30
+local ui = {}
 
-    if mainFrame:IsVisible() then
-        refresh:ClearAllPoints()
-        refresh:SetPoint("LEFT", playstyleDropDown, "RIGHT", 9, 0)
-        refreshBtnMoved = true
-    elseif refreshBtnMoved and refreshBtnOrigPoints then
-        refreshBtnMoved = false
-        refresh:ClearAllPoints()
-        for _, pt in ipairs(refreshBtnOrigPoints) do
-            refresh:SetPoint(unpack(pt))
+function Browse.GetRowMeta(row)
+    return row and rowMeta[row] or nil
+end
+
+function Browse.GetLayoutParts()
+    return ui
+end
+
+function H.LayoutPlaystyleFilter()
+    if not mainFrame or Fn.InCombatLocked() then
+        return
+    end
+    local collapsed = ui.sidebarCollapsed == true
+    local browse = browseHost
+    local cat = browse and browse.CategoryDropdown
+    local act = browse and browse.ActivityDropdown
+    local ref = browse and browse.RefreshButton
+    local optBtn = browse and browse.OptionsButton
+    if ref and ref.Hide then pcall(ref.Hide, ref) end
+    if optBtn and optBtn.Hide then pcall(optBtn.Hide, optBtn) end
+    if cat then
+        if collapsed then
+            pcall(cat.Hide, cat)
+        elseif ui.catSlot then
+            pcall(cat.SetParent, cat, ui.sidebarBody)
+            pcall(cat.ClearAllPoints, cat)
+            pcall(cat.SetPoint, cat, "TOPLEFT", ui.catSlot, "TOPLEFT", 0, 0)
+            pcall(cat.SetPoint, cat, "TOPRIGHT", ui.catSlot, "TOPRIGHT", 0, 0)
+            pcall(cat.Show, cat)
+        end
+    end
+    if act then
+        if collapsed then
+            pcall(act.Hide, act)
+        elseif ui.actSlot then
+            pcall(act.SetParent, act, ui.sidebarBody)
+            pcall(act.ClearAllPoints, act)
+            pcall(act.SetPoint, act, "TOPLEFT", ui.actSlot, "TOPLEFT", 0, 0)
+            pcall(act.SetPoint, act, "TOPRIGHT", ui.actSlot, "TOPRIGHT", 0, 0)
+            pcall(act.Show, act)
+        end
+    end
+    if playstyleDropDown then
+        if collapsed then
+            playstyleDropDown:Hide()
+        elseif ui.playstyleSlot then
+            playstyleDropDown:SetParent(ui.sidebarBody)
+            playstyleDropDown:ClearAllPoints()
+            playstyleDropDown:SetPoint("TOPLEFT", ui.playstyleSlot, "TOPLEFT", 0, 0)
+            playstyleDropDown:SetPoint("TOPRIGHT", ui.playstyleSlot, "TOPRIGHT", 0, 0)
+            playstyleDropDown:SetHeight(24)
+            playstyleDropDown:SetScale(1)
+            playstyleDropDown:Show()
         end
     end
 end
@@ -2135,80 +2144,258 @@ function H.MakeLevelEditBox(parent, key, hint)
     return box
 end
 
-function H.LayoutLevelRow(avail)
-    if not levelRow then
-        return
+local CLASS_SHORT = {
+    WARRIOR = "WR", PALADIN = "PL", HUNTER = "HT", ROGUE = "RG", PRIEST = "PR",
+    SHAMAN = "SH", MAGE = "MG", WARLOCK = "WL", DRUID = "DR",
+}
+
+function H.RefreshSidebarToggles()
+    local char = Browse.CharSettings()
+    if ui.needRoleBtns then
+        for _, key in ipairs(ROLE_KEYS) do
+            local pair = ui.needRoleBtns[key]
+            if pair then
+                local on = char.openings and char.openings[key] == true
+                if pair.btn.SetBackdropBorderColor then
+                    pair.btn:SetBackdropBorderColor(on and 1 or C.paneBorder[1], on and 0.82 or C.paneBorder[2], on and 0 or C.paneBorder[3], 0.98)
+                    pair.btn:SetBackdropColor(on and 0.28 or 0.125, on and 0.20 or 0.110, on and 0.08 or 0.090, 0.96)
+                end
+                if pair.icon then
+                    pair.icon:SetDesaturated(not on)
+                    pair.icon:SetAlpha(on and 1 or 0.45)
+                end
+            end
+        end
     end
-    local lbl = levelRow.label
-    lbl:SetText("Level range")
-    local fullW = ceil(lbl:GetUnboundedStringWidth() or 70) + 130
-    local compact = not avail or avail < fullW
-    local labelGap, fieldGap, sepInset = 14, 32, 10
-    if compact then
-        lbl:SetText("Level")
-        labelGap, fieldGap, sepInset = 10, 16, 4
+    if ui.playerRoleBtns then
+        for _, key in ipairs(ROLE_KEYS) do
+            local pair = ui.playerRoleBtns[key]
+            if pair then
+                local on = char.playerRoles and char.playerRoles[key] == true
+                if pair.btn.SetBackdropBorderColor then
+                    pair.btn:SetBackdropBorderColor(on and 1 or C.paneBorder[1], on and 0.82 or C.paneBorder[2], on and 0 or C.paneBorder[3], 0.98)
+                    pair.btn:SetBackdropColor(on and 0.28 or 0.125, on and 0.20 or 0.110, on and 0.08 or 0.090, 0.96)
+                end
+                if pair.icon then
+                    pair.icon:SetDesaturated(not on)
+                    pair.icon:SetAlpha(on and 1 or 0.45)
+                end
+            end
+        end
     end
-    levelRow:SetWidth(ceil(lbl:GetUnboundedStringWidth() or 40) + labelGap + 84 + fieldGap)
-    minLevelEdit:ClearAllPoints()
-    minLevelEdit:SetPoint("LEFT", lbl, "RIGHT", labelGap, 0)
-    maxLevelEdit:ClearAllPoints()
-    maxLevelEdit:SetPoint("LEFT", minLevelEdit, "RIGHT", fieldGap, 0)
-    levelRow.separator:ClearAllPoints()
-    levelRow.separator:SetPoint("LEFT", minLevelEdit, "RIGHT", sepInset, 0)
-    levelRow.separator:SetPoint("RIGHT", maxLevelEdit, "LEFT", -sepInset, 0)
+    if ui.classFlatBtns then
+        for classFile, pair in pairs(ui.classFlatBtns) do
+            local state = char.classFilters and char.classFilters[classFile]
+            local r, g, b = Style.ClassColorRGB(classFile)
+            if pair.btn.SetBackdropBorderColor then
+                if state == true then
+                    pair.btn:SetBackdropBorderColor(1, 209 / 255, 0, 1)
+                    pair.btn:SetBackdropColor(0.26, 0.20, 0.08, 0.96)
+                elseif state == false then
+                    pair.btn:SetBackdropBorderColor(0.89, 0.30, 0.23, 1)
+                    pair.btn:SetBackdropColor(0.36, 0.10, 0.08, 0.96)
+                else
+                    pair.btn:SetBackdropBorderColor(unpack(C.paneBorder))
+                    pair.btn:SetBackdropColor(0.125, 0.110, 0.090, 0.96)
+                end
+            end
+            if pair.icon then
+                pair.icon:SetAlpha(state == false and 0.35 or 1)
+            end
+            if pair.lbl then
+                pair.lbl:SetTextColor(r, g, b)
+            end
+        end
+    end
+end
+
+function H.SetSidebarCollapsed(collapsed)
+    local char = Browse.CharSettings()
+    ui.sidebarCollapsed = collapsed and true or false
+    char.sidebarCollapsed = ui.sidebarCollapsed
+    if ui.sidebar then
+        ui.sidebar:SetWidth(ui.sidebarCollapsed and SIDEBAR_COLLAPSED_W or SIDEBAR_W)
+    end
+    if ui.sidebarTitle then
+        ui.sidebarTitle:SetShown(not ui.sidebarCollapsed)
+    end
+    if ui.sidebarBody then
+        ui.sidebarBody:SetShown(not ui.sidebarCollapsed)
+    end
+    if ui.collapseLbl then
+        ui.collapseLbl:SetText(ui.sidebarCollapsed and ">" or "<")
+    end
+    if ui.sidebarCollapsed then
+        if clearBtn then clearBtn:Hide() end
+    else
+        H.UpdateClearButton()
+    end
+    H.LayoutPlaystyleFilter()
+    if groupsPane and groupsPane.lastEntries then
+        H.LayoutRows(groupsPane, groupsPane.lastEntries, groupsPane.lastHideGroupLevels)
+    end
+    if playersPane and playersPane.lastEntries then
+        H.LayoutRows(playersPane, playersPane.lastEntries, playersPane.lastHideGroupLevels)
+    end
 end
 
 function H.BuildFilterTray(parent)
-    local tray = CreateFrame("Frame", nil, parent)
-    tray:SetPoint("TOPLEFT", 8, -4)
-    tray:SetPoint("TOPRIGHT", -8, -4)
-    tray:SetHeight(50)
-    filterTray = tray
+    local sidebar = CreateFrame("Frame", nil, parent)
+    sidebar:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+    sidebar:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 0, FOOTER_H)
+    sidebar:SetWidth(SIDEBAR_W)
+    filterTray = sidebar
+    ui.sidebar = sidebar
 
-    local rule = tray:CreateTexture(nil, "BORDER")
-    rule:SetPoint("BOTTOMLEFT", 0, 0)
-    rule:SetPoint("BOTTOMRIGHT", 0, 0)
-    rule:SetHeight(1)
-    rule:SetColorTexture(unpack(C.headerRule))
+    local sbBg = sidebar:CreateTexture(nil, "BACKGROUND")
+    sbBg:SetAllPoints()
+    sbBg:SetColorTexture(unpack(C.sidebarBg or C.paneBg))
 
-    local recess = tray:CreateTexture(nil, "BORDER")
-    recess:SetPoint("TOPLEFT", rule, "BOTTOMLEFT", 0, 0)
-    recess:SetPoint("TOPRIGHT", rule, "BOTTOMRIGHT", 0, 0)
-    recess:SetHeight(1)
-    recess:SetColorTexture(0, 0, 0, 0.70)
+    local sbRule = sidebar:CreateTexture(nil, "BORDER")
+    sbRule:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", 0, 0)
+    sbRule:SetPoint("BOTTOMRIGHT", sidebar, "BOTTOMRIGHT", 0, 0)
+    sbRule:SetWidth(1)
+    sbRule:SetColorTexture(unpack(C.paneBorder))
 
-    clearBtn = Style.CreateDarkButton(tray, "Clear filters", "XiusLFGHeadingFont")
-    clearBtn:SetSize(101, 24)
+    local sbHead = CreateFrame("Frame", nil, sidebar)
+    sbHead:SetPoint("TOPLEFT", sidebar, "TOPLEFT", 0, 0)
+    sbHead:SetPoint("TOPRIGHT", sidebar, "TOPRIGHT", -1, 0)
+    sbHead:SetHeight(FEED_BAR_H)
+    sbHead:SetFrameLevel((Fn.Num(parent:GetFrameLevel()) or 10) + 8)
+    local sbHeadBg = sbHead:CreateTexture(nil, "BACKGROUND")
+    sbHeadBg:SetAllPoints()
+    sbHeadBg:SetColorTexture(0.145, 0.125, 0.100, 0.96)
+
+    local headRule = sbHead:CreateTexture(nil, "BORDER")
+    headRule:SetPoint("BOTTOMLEFT")
+    headRule:SetPoint("BOTTOMRIGHT")
+    headRule:SetHeight(1)
+    headRule:SetColorTexture(unpack(C.paneBorder))
+
+    local sbTitle = Style.Label(sbHead, "Filters", "XiusLFGHeadingFont")
+    sbTitle:SetPoint("LEFT", sbHead, "LEFT", 10, 0)
+    sbTitle:SetTextColor(1, 209 / 255, 0)
+    ui.sidebarTitle = sbTitle
+
+    local collapseBtn, collapseLbl = MakeFlatButton(sbHead, "<", 20, 20, C.paneBorder, { 1, 209 / 255, 0 })
+    collapseBtn:SetPoint("RIGHT", sbHead, "RIGHT", -4, 0)
+    collapseBtn:SetFrameLevel(sbHead:GetFrameLevel() + 4)
+    collapseBtn:EnableMouse(true)
+    collapseBtn:SetScript("OnClick", function()
+        H.SetSidebarCollapsed(not ui.sidebarCollapsed)
+    end)
+    H.AttachTooltip(collapseBtn, "Toggle Filter Rail", "Collapse or expand the 220px filter sidebar.")
+    ui.collapseBtn = collapseBtn
+    ui.collapseLbl = collapseLbl
+
+    clearBtn = Style.CreateSecondaryButton(sbHead, "Clear", 54, 22)
+    Style.FitButtonWidth(clearBtn, 54, 20)
+    clearBtn:SetPoint("RIGHT", collapseBtn, "LEFT", -4, 0)
+    clearBtn:SetFrameLevel(sbHead:GetFrameLevel() + 4)
+    clearBtn:EnableMouse(true)
     clearBtn:SetScript("OnClick", H.ClearFilters)
     clearBtn:Hide()
 
-    levelRow = CreateFrame("Frame", nil, tray)
-    levelRow:SetHeight(31)
-    local lvlLbl = Style.Label(levelRow, "Level range", "XiusLFGTextFont")
-    lvlLbl:SetPoint("LEFT", levelRow, "LEFT", 0, 0)
-    levelRow.label = lvlLbl
+    local body = CreateFrame("Frame", nil, sidebar)
+    body:SetPoint("TOPLEFT", sbHead, "BOTTOMLEFT", 10, -8)
+    body:SetPoint("BOTTOMRIGHT", sidebar, "BOTTOMRIGHT", -10, 8)
+    ui.sidebarBody = body
 
-    minLevelEdit = H.MakeLevelEditBox(levelRow, "minLevel", "Minimum level")
-    maxLevelEdit = H.MakeLevelEditBox(levelRow, "maxLevel", "Maximum level")
-    local sep = levelRow:CreateTexture(nil, "ARTWORK")
-    sep:SetHeight(1)
-    sep:SetColorTexture(0.95, 0.92, 0.85, 0.85)
-    levelRow.separator = sep
+    local y = 0
+    local function SectionLabel(text)
+        local fs = Style.Label(body, text, "XiusLFGListingActivityFont")
+        fs:SetPoint("TOPLEFT", body, "TOPLEFT", 0, y)
+        fs:SetTextColor(1, 209 / 255, 0)
+        y = y - 16
+        return fs
+    end
 
-    local classBar = CreateFrame("Frame", nil, tray)
-    local classLabel = Style.Label(classBar, "Class Filter", "XiusLFGHeadingFont")
-    classLabel:SetPoint("LEFT")
+    SectionLabel("Category")
+    local catSlot = CreateFrame("Frame", nil, body)
+    catSlot:SetPoint("TOPLEFT", body, "TOPLEFT", 0, y)
+    catSlot:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, y)
+    catSlot:SetHeight(24)
+    ui.catSlot = catSlot
+    y = y - 32
 
-    local btnSize, gap = 34, 4
-    local stride = btnSize + gap
-    for _, classFile in ipairs(Filters.CLASS_ORDER) do
-        local btn = Style.CreateFilterButton(classBar, btnSize, btnSize, true)
-        btn.icon = btn:CreateTexture(nil, "ARTWORK")
-        btn.icon:SetSize(28, 28)
-        btn.icon:SetPoint("CENTER")
-        Style.SetClassIcon(btn.icon, classFile)
+    SectionLabel("Activity")
+    local actSlot = CreateFrame("Frame", nil, body)
+    actSlot:SetPoint("TOPLEFT", body, "TOPLEFT", 0, y)
+    actSlot:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, y)
+    actSlot:SetHeight(24)
+    ui.actSlot = actSlot
+    y = y - 32
+
+    SectionLabel("Playstyle")
+    local playSlot = CreateFrame("Frame", nil, body)
+    playSlot:SetPoint("TOPLEFT", body, "TOPLEFT", 0, y)
+    playSlot:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, y)
+    playSlot:SetHeight(24)
+    ui.playstyleSlot = playSlot
+    y = y - 34
+
+    SectionLabel("Show groups needing:")
+    ui.needRoleBtns = {}
+    local roleSize, roleGap = 24, 6
+    for idx, key in ipairs(ROLE_KEYS) do
+        local btn, lbl = MakeFlatButton(body, "", roleSize, roleSize)
+        lbl:Hide()
+        btn:SetPoint("TOPLEFT", body, "TOPLEFT", (idx - 1) * (roleSize + roleGap), y)
+        local icon = btn:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(16, 16)
+        icon:SetPoint("CENTER", btn, "CENTER", 0, 0)
+        Style.SetRoleGlyph(icon, key, false)
+        btn:SetScript("OnClick", function()
+            H.ToggleGroupRoleFilter(key, true)
+            H.RefreshSidebarToggles()
+        end)
+        H.AttachTooltip(btn, ROLE_LABELS[key], "Filter groups needing " .. ROLE_LABELS[key] .. ".")
+        ui.needRoleBtns[key] = { btn = btn, icon = icon }
+    end
+    y = y - 34
+
+    SectionLabel("Player roles:")
+    ui.playerRoleBtns = {}
+    for idx, key in ipairs(ROLE_KEYS) do
+        local btn, lbl = MakeFlatButton(body, "", roleSize, roleSize)
+        lbl:Hide()
+        btn:SetPoint("TOPLEFT", body, "TOPLEFT", (idx - 1) * (roleSize + roleGap), y)
+        local icon = btn:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(16, 16)
+        icon:SetPoint("CENTER", btn, "CENTER", 0, 0)
+        Style.SetRoleGlyph(icon, key, false)
+        btn:SetScript("OnClick", function()
+            H.TogglePlayerRoleFilter(key)
+            H.RefreshSidebarToggles()
+        end)
+        H.AttachTooltip(btn, ROLE_LABELS[key], "Filter solo players by " .. ROLE_LABELS[key] .. " role.")
+        ui.playerRoleBtns[key] = { btn = btn, icon = icon }
+    end
+    y = y - 34
+
+    SectionLabel("Class Filter")
+    ui.classFlatBtns = {}
+    local sqSize, sqGap, cols = 20, 4, 5
+    for idx, classFile in ipairs(Filters.CLASS_ORDER) do
+        local slot = idx - 1
+        local col = slot % cols
+        local rowIdx = floor(slot / cols)
+        local btn, lbl = MakeFlatButton(body, CLASS_SHORT[classFile] or "?", sqSize, sqSize)
+        btn:SetPoint("TOPLEFT", body, "TOPLEFT", col * (sqSize + sqGap), y - rowIdx * (sqSize + sqGap))
+        local icon = btn:CreateTexture(nil, "ARTWORK")
+        icon:SetPoint("TOPLEFT", 1, -1)
+        icon:SetPoint("BOTTOMRIGHT", -1, 1)
+        local coords = _G.CLASS_ICON_TCOORDS and _G.CLASS_ICON_TCOORDS[classFile]
+        if coords then
+            icon:SetTexture("Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes")
+            icon:SetTexCoord(coords[1] + 0.02, coords[2] - 0.02, coords[3] + 0.02, coords[4] - 0.02)
+            lbl:Hide()
+        else
+            icon:Hide()
+        end
         btn:SetScript("OnClick", function()
             H.CycleClassFilter(classFile)
+            H.RefreshSidebarToggles()
         end)
         local cName = H.ClassDisplayName(classFile)
         H.AttachTooltip(btn, cName, function()
@@ -2218,83 +2405,33 @@ function H.BuildFilterTray(parent)
             elseif state == false then
                 return format("Hiding %ss", cName)
             end
-            return format("No filter for %ss", cName)
+            return format("No filter for %ss (Click to include/exclude)", cName)
         end)
-        classButtons[classFile] = btn
+        ui.classFlatBtns[classFile] = { btn = btn, lbl = lbl, icon = icon }
     end
+    local classRows = ceil(#Filters.CLASS_ORDER / cols)
+    y = y - (classRows * (sqSize + sqGap)) - 10
 
-    local function LayoutTray(_, width)
-        width = Fn.Num(width or tray:GetWidth())
-        if not width or width <= 0 then
-            return
-        end
-        local headingW = ceil(classLabel:GetUnboundedStringWidth() or 70) + 12
-        local fullClassW = headingW + #Filters.CLASS_ORDER * stride - gap
-        local clearShown = clearBtn:IsShown()
+    SectionLabel("Level Range")
+    levelRow = CreateFrame("Frame", nil, body)
+    levelRow:SetPoint("TOPLEFT", body, "TOPLEFT", 0, y)
+    levelRow:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, y)
+    levelRow:SetHeight(24)
 
-        if width < 660 then
-            local btnScale = min(1, max(0.55, (width - 20) / fullClassW))
-            classBar:SetScale(btnScale)
-            classBar:SetSize(fullClassW, btnSize)
-            classBar:ClearAllPoints()
-            classBar:SetPoint("TOPLEFT", tray, "TOPLEFT", 10, -8)
+    minLevelEdit = H.MakeLevelEditBox(levelRow, "minLevel", "Minimum level")
+    minLevelEdit:SetPoint("LEFT", levelRow, "LEFT", 0, 0)
+    minLevelEdit:SetSize(74, 22)
 
-            for idx, classFile in ipairs(Filters.CLASS_ORDER) do
-                local btn = classButtons[classFile]
-                btn:ClearAllPoints()
-                btn:SetPoint("TOPLEFT", headingW + (idx - 1) * stride, 0)
-            end
+    local dash = Style.Label(levelRow, "—", "XiusLFGTextFont")
+    dash:SetPoint("LEFT", minLevelEdit, "RIGHT", 6, 0)
+    dash:SetTextColor(0.62, 0.62, 0.66)
 
-            local classRowH = ceil(btnSize * btnScale)
-            local row2Y = -(classRowH + 14)
-            local levelAvail = clearShown and (width - 28 - clearBtn:GetWidth() - SEARCH_CONTROL_GAP) or (width - 20)
-            H.LayoutLevelRow(levelAvail)
-            levelRow:ClearAllPoints()
-            levelRow:SetPoint("TOPLEFT", tray, "TOPLEFT", 10, row2Y)
-            clearBtn:ClearAllPoints()
-            clearBtn:SetPoint("TOPRIGHT", tray, "TOPRIGHT", -8, row2Y - (levelRow:GetHeight() - clearBtn:GetHeight()) / 2)
+    maxLevelEdit = H.MakeLevelEditBox(levelRow, "maxLevel", "Maximum level")
+    maxLevelEdit:SetPoint("LEFT", dash, "RIGHT", 6, 0)
+    maxLevelEdit:SetSize(74, 22)
 
-            local nextH = classRowH + 14 + levelRow:GetHeight() + 8
-            if tray:GetHeight() ~= nextH then
-                tray:SetHeight(nextH)
-            end
-            return
-        end
-
-        classBar:SetScale(1)
-        local rightSpace = (clearShown and (clearBtn:GetWidth() + SEARCH_CONTROL_GAP) or 0) + 20
-        H.LayoutLevelRow(width - 20 - fullClassW - rightSpace - SEARCH_CONTROL_GAP)
-        rightSpace = rightSpace + levelRow:GetWidth() + SEARCH_CONTROL_GAP
-
-        local available = max(btnSize, width - 20 - headingW - rightSpace)
-        local cols = min(#Filters.CLASS_ORDER, max(1, floor((available + gap) / stride)))
-        local barH = ceil(#Filters.CLASS_ORDER / cols) * stride - gap
-        classBar:SetSize(headingW + cols * stride - gap, barH)
-        classBar:ClearAllPoints()
-        classBar:SetPoint("TOPLEFT", tray, "TOPLEFT", 10, -8)
-
-        for idx, classFile in ipairs(Filters.CLASS_ORDER) do
-            local slot = idx - 1
-            local btn = classButtons[classFile]
-            btn:ClearAllPoints()
-            btn:SetPoint("TOPLEFT", headingW + (slot % cols) * stride, -floor(slot / cols) * stride)
-        end
-
-        levelRow:ClearAllPoints()
-        levelRow:SetPoint("TOPRIGHT", tray, "TOPRIGHT", -8, -8 - (btnSize - levelRow:GetHeight()) / 2)
-        clearBtn:ClearAllPoints()
-        clearBtn:SetPoint("RIGHT", levelRow, "LEFT", -SEARCH_CONTROL_GAP, 0)
-
-        local nextH = barH + 16
-        if tray:GetHeight() ~= nextH then
-            tray:SetHeight(nextH)
-        end
-    end
-
-    tray.Relayout = LayoutTray
-    tray:SetScript("OnSizeChanged", LayoutTray)
-    LayoutTray(tray, tray:GetWidth())
-    return tray
+    H.RefreshSidebarToggles()
+    return sidebar
 end
 
 function H.BuildFooter(parent)
@@ -2305,8 +2442,8 @@ function H.BuildFooter(parent)
     footerBg:SetColorTexture(unpack(C.footerBg))
 
     local footerRule = parent:CreateTexture(nil, "BORDER", nil, 1)
-    footerRule:SetPoint("BOTTOMLEFT", FOOTER_PADDING, FOOTER_H)
-    footerRule:SetPoint("BOTTOMRIGHT", -FOOTER_PADDING, FOOTER_H)
+    footerRule:SetPoint("BOTTOMLEFT", 0, FOOTER_H)
+    footerRule:SetPoint("BOTTOMRIGHT", 0, FOOTER_H)
     footerRule:SetHeight(1)
     footerRule:SetColorTexture(unpack(C.footerRule))
 
@@ -2315,77 +2452,471 @@ function H.BuildFooter(parent)
     footerLabel:SetJustifyH("LEFT")
     footerLabel:SetWordWrap(false)
     footerLabel:SetMaxLines(1)
+    footerLabel:SetTextColor(unpack(C.textLevel))
 
-    whisperBtn = Style.CreateWhisperButton(parent)
-    whisperBtn:SetSize(132, WHISPER_BUTTON_H)
-    whisperBtn:SetPoint("BOTTOMRIGHT", -FOOTER_PADDING, FOOTER_PADDING)
-    whisperBtn:SetScript("OnClick", function()
-        Browse.ToggleWhispers()
-    end)
-
-    settingsBtn = Style.CreateDarkButton(parent, "Settings", "GameFontNormal")
-    settingsBtn:SetSize(90, 28)
+    settingsBtn = Style.CreateSecondaryButton(parent, "Settings", 82, 24)
+    Style.FitButtonWidth(settingsBtn, 82, 22)
+    settingsBtn:SetPoint("RIGHT", parent, "BOTTOMRIGHT", -10, FOOTER_H / 2)
     settingsBtn:SetScript("OnClick", function()
         if ns.Options and ns.Options.Open then
             ns.Options.Open("features")
         end
     end)
+
+    local chatBtn = Style.CreateSecondaryButton(parent, "Xius Chat", 88, 24)
+    Style.FitButtonWidth(chatBtn, 88, 22)
+    chatBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -6, 0)
+    chatBtn:SetScript("OnClick", function()
+        if ns.Chat and ns.Chat.UI and ns.Chat.UI.Toggle then
+            ns.Chat.UI.Toggle()
+        end
+    end)
+    ui.chatFooterBtn = chatBtn
+
+    local myListingBtn = Style.CreateBlizzardButton(parent, "My Listing", 92, 24)
+    Style.FitButtonWidth(myListingBtn, 92, 22)
+    myListingBtn:SetPoint("RIGHT", chatBtn, "LEFT", -6, 0)
+    myListingBtn:SetScript("OnClick", function()
+        if ns.Shell and ns.Shell.SelectTab then
+            ns.Shell.SelectTab("listing")
+        end
+    end)
+    ui.myListingBtn = myListingBtn
+    whisperBtn = nil
 end
 
 function H.LayoutFooterButtons()
     if not settingsBtn or not mainFrame then
         return
     end
-    local showW = Fn.IsFeatureEnabled("whisperList")
-    if whisperBtn then
-        whisperBtn:SetShown(showW)
+    local chatOn = ns.Chat and ns.Chat.Fn and ns.Chat.Fn.IsEnabled and ns.Chat.Fn.IsEnabled()
+    if ui.chatFooterBtn then
+        ui.chatFooterBtn:SetShown(chatOn and true or false)
     end
-    settingsBtn:ClearAllPoints()
-    if showW and whisperBtn then
-        settingsBtn:SetPoint("RIGHT", whisperBtn, "LEFT", -SEARCH_CONTROL_GAP, 0)
-    else
-        settingsBtn:SetPoint("BOTTOMRIGHT", mainFrame, "BOTTOMRIGHT", -FOOTER_PADDING, FOOTER_PADDING + 1)
+    if ui.myListingBtn then
+        ui.myListingBtn:ClearAllPoints()
+        if chatOn and ui.chatFooterBtn then
+            ui.myListingBtn:SetPoint("RIGHT", ui.chatFooterBtn, "LEFT", -6, 0)
+        else
+            ui.myListingBtn:SetPoint("RIGHT", settingsBtn, "LEFT", -6, 0)
+        end
     end
-    if footerLabel then
-        footerLabel:SetPoint("RIGHT", settingsBtn, "LEFT", -SEARCH_CONTROL_GAP, 0)
+    if footerLabel and ui.myListingBtn then
+        footerLabel:SetPoint("RIGHT", ui.myListingBtn, "LEFT", -10, 0)
     end
 end
 
-function H.LayoutBody(parent, tray)
-    local body = CreateFrame("Frame", nil, parent)
-    body:SetPoint("TOPLEFT", tray, "BOTTOMLEFT", -2, -7)
-    body:SetPoint("TOPRIGHT", tray, "BOTTOMRIGHT", 2, -7)
-    body:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 6, FOOTER_H + 2)
-    parent.body = body
-
-    groupsPane = H.CreateScrollPane(body, "group")
-    playersPane = H.CreateScrollPane(body, "player")
-
-    body:SetScript("OnSizeChanged", function(self)
-        local w, h = self:GetSize()
-        w, h = Fn.Num(w), Fn.Num(h)
-        if not w or not h or w <= 0 or h <= 0 then
-            return
+function H.SetFeedMode(mode)
+    if mode ~= "all" and mode ~= "group" and mode ~= "player" then
+        mode = "all"
+    end
+    local char = Browse.CharSettings()
+    char.feedMode = mode
+    ui.feedMode = mode
+    if ui.feedSegBtns then
+        for k, pair in pairs(ui.feedSegBtns) do
+            local on = (k == mode)
+            pair.btn:SetAlpha(on and 1 or 0.65)
+            if pair.edges then
+                for i = 1, #pair.edges do
+                    pair.edges[i]:SetShown(on)
+                end
+            end
+            if pair.lbl then
+                pair.lbl:SetTextColor(on and 1 or C.textActivity[1], on and 0.82 or C.textActivity[2], on and 0 or C.textActivity[3])
+            end
         end
-        if w < 640 then
-            local gH = max(60, floor((h - PANE_GAP) * 0.48))
-            local pH = max(60, h - gH - PANE_GAP)
-            groupsPane:ClearAllPoints()
-            groupsPane:SetPoint("TOPLEFT", body, "TOPLEFT")
-            groupsPane:SetSize(w, gH)
-            playersPane:ClearAllPoints()
-            playersPane:SetPoint("TOPLEFT", groupsPane, "BOTTOMLEFT", 0, -PANE_GAP)
-            playersPane:SetSize(w, pH)
+    end
+    if H.LayoutStackedPanes then
+        H.LayoutStackedPanes()
+    end
+    Browse.Refresh()
+end
+
+local STACK_GAP = 10
+local PANE_HDR_H = 26
+local MIN_PANE_H = 90
+local MIN_SPLIT_RATIO = 0.15
+local MAX_SPLIT_RATIO = 0.85
+
+function H.ClampSplitRatio(ratio, availH)
+    local r = Fn.Num(ratio) or 0.50
+    if r < MIN_SPLIT_RATIO then r = MIN_SPLIT_RATIO end
+    if r > MAX_SPLIT_RATIO then r = MAX_SPLIT_RATIO end
+    if availH and availH > (MIN_PANE_H * 2) then
+        local minR = MIN_PANE_H / availH
+        local maxR = 1 - minR
+        if r < minR then r = minR end
+        if r > maxR then r = maxR end
+    end
+    return r
+end
+
+function H.SetSplitRatio(ratio, persist)
+    local host = ui.stackHost
+    local h = (host and Fn.Num(host:GetHeight())) or 480
+    if h < 100 then h = 480 end
+    local availH = max(1, h - STACK_GAP)
+    local clamped = H.ClampSplitRatio(ratio, availH)
+    ui.splitRatio = clamped
+    if persist then
+        local char = Browse.CharSettings()
+        char.splitRatio = clamped
+    end
+    H.LayoutStackedPanes()
+    return clamped
+end
+
+function H.BuildStackedPane(parent, kind, emptyText)
+    local box = CreateFrame("Frame", nil, parent, _G.BackdropTemplateMixin and "BackdropTemplate" or nil)
+    if box.SetBackdrop then
+        Fn.GuardBackdrop(box)
+        box:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Buttons\\WHITE8X8",
+            tile = false,
+            edgeSize = 1,
+            insets = { left = 1, right = 1, top = 1, bottom = 1 },
+        })
+        box:SetBackdropColor(unpack(C.paneBg))
+        box:SetBackdropBorderColor(unpack(C.paneBorder))
+    end
+
+    local hdr = CreateFrame("Frame", nil, box)
+    hdr:SetPoint("TOPLEFT", box, "TOPLEFT", 1, -1)
+    hdr:SetPoint("TOPRIGHT", box, "TOPRIGHT", -1, -1)
+    hdr:SetHeight(PANE_HDR_H)
+    local hdrBg = hdr:CreateTexture(nil, "BACKGROUND")
+    hdrBg:SetAllPoints()
+    hdrBg:SetColorTexture(0.145, 0.125, 0.100, 0.97)
+    local hdrRule = hdr:CreateTexture(nil, "BORDER")
+    hdrRule:SetPoint("BOTTOMLEFT")
+    hdrRule:SetPoint("BOTTOMRIGHT")
+    hdrRule:SetHeight(1)
+    hdrRule:SetColorTexture(unpack(C.paneBorder))
+
+    local baseTitle = (kind == "group") and "Groups" or "Players"
+    local titleFS = Style.Label(hdr, baseTitle .. " (0)", "XiusLFGHeadingFont")
+    titleFS:SetPoint("LEFT", hdr, "LEFT", 10, 0)
+    titleFS:SetTextColor(1, 209 / 255, 0)
+
+    local actSort = H.MakeSortHeader(hdr, kind, "activity", "Activity", 70, "Sort by activity.")
+    actSort:SetPoint("LEFT", titleFS, "RIGHT", 12, 0)
+
+    local foldBtn, foldLbl = MakeFlatButton(hdr, "-", 18, 18, C.paneBorder, { 1, 209 / 255, 0 })
+    foldBtn:SetPoint("RIGHT", hdr, "RIGHT", -6, 0)
+
+    local actHdr = Style.Label(hdr, "Actions", "XiusLFGHeadingFont")
+    actHdr:SetPoint("RIGHT", foldBtn, "LEFT", -6, 0)
+    actHdr:SetWidth(140)
+    actHdr:SetJustifyH("CENTER")
+    actHdr:SetTextColor(0.78, 0.73, 0.64)
+
+    local lvlSort = H.MakeSortHeader(hdr, kind, "level", "Level", 48, "Sort by level.")
+    lvlSort:SetPoint("RIGHT", actHdr, "LEFT", -6, 0)
+
+    local compHdr = Style.Label(hdr, kind == "group" and "Composition" or "Roles", "XiusLFGHeadingFont")
+    compHdr:SetPoint("RIGHT", lvlSort, "LEFT", -8, 0)
+    compHdr:SetWidth(166)
+    compHdr:SetJustifyH("CENTER")
+    compHdr:SetTextColor(1, 0.82, 0)
+
+    local scroll, content, slider = Style.CreateMinimalScroll(box, {
+        width = SCROLL_W,
+        gap = SCROLL_GAP,
+        wheelStep = 64,
+        wheelSpeed = 22,
+    })
+    scroll:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, -2)
+    scroll:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -SCROLL_RESERVE - 2, 2)
+
+    local empty = Style.Label(scroll, emptyText, "XiusLFGTextFont")
+    empty:SetPoint("TOP", scroll, "TOP", 0, -18)
+    empty:SetTextColor(unpack(C.textMuted))
+    empty:SetJustifyH("CENTER")
+
+    local pane = {
+        frame = box,
+        header = hdr,
+        titleFS = titleFS,
+        kind = kind,
+        collapsed = false,
+        rows = {},
+        sortButtons = { actSort, lvlSort },
+        scroll = scroll,
+        content = content,
+        slider = slider,
+        emptyLabel = empty,
+        foldBtn = foldBtn,
+        foldLbl = foldLbl,
+    }
+
+    foldBtn:SetScript("OnClick", function()
+        pane.collapsed = not pane.collapsed
+        foldLbl:SetText(pane.collapsed and "+" or "-")
+        scroll:SetShown(not pane.collapsed)
+        if pane.collapsed then
+            slider:Hide()
+            empty:Hide()
+        elseif pane.lastEntries then
+            H.LayoutRows(pane, pane.lastEntries, pane.lastHideGroupLevels)
+        end
+        H.LayoutStackedPanes()
+    end)
+
+    pane.GetWidth = function() return box:GetWidth() end
+    pane.SetListings = function(_, entries, hiddenCount, hideGroupLevels)
+        pane.lastEntries = entries
+        pane.lastHideGroupLevels = hideGroupLevels
+        local text = format("%s (%d)", baseTitle, #entries)
+        if hiddenCount and hiddenCount > 0 then
+            text = text .. format("  |cffff6050%d hidden|r", hiddenCount)
+        end
+        titleFS:SetText(text)
+        Browse.UpdateSortIndicators(pane)
+        if not pane.collapsed then
+            H.LayoutRows(pane, entries, hideGroupLevels)
+        end
+    end
+
+    return pane
+end
+
+function H.LayoutStackedPanes()
+    local host = ui.stackHost
+    if not host or not groupsPane or not playersPane then
+        return
+    end
+    local w = Fn.Num(host:GetWidth()) or 760
+    local h = Fn.Num(host:GetHeight()) or 480
+    if w < 100 then w = 760 end
+    if h < 100 then h = 480 end
+
+    local mode = ui.feedMode or (Browse.CharSettings().feedMode) or "all"
+    local gFrame = groupsPane.frame
+    local pFrame = playersPane.frame
+    local splitter = ui.splitter
+
+    if mode == "group" then
+        pFrame:Hide()
+        if splitter then splitter:Hide() end
+        gFrame:Show()
+        gFrame:ClearAllPoints()
+        gFrame:SetPoint("TOPLEFT", host, "TOPLEFT", 0, 0)
+        gFrame:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0)
+        gFrame:SetSize(w, h)
+    elseif mode == "player" then
+        gFrame:Hide()
+        if splitter then splitter:Hide() end
+        pFrame:Show()
+        pFrame:ClearAllPoints()
+        pFrame:SetPoint("TOPLEFT", host, "TOPLEFT", 0, 0)
+        pFrame:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0)
+        pFrame:SetSize(w, h)
+    else
+        gFrame:Show()
+        pFrame:Show()
+        local gH, pH
+        local canSplit = not groupsPane.collapsed and not playersPane.collapsed
+        if groupsPane.collapsed and not playersPane.collapsed then
+            gH = PANE_HDR_H + 2
+            pH = max(MIN_PANE_H, h - gH - STACK_GAP)
+        elseif playersPane.collapsed and not groupsPane.collapsed then
+            pH = PANE_HDR_H + 2
+            gH = max(MIN_PANE_H, h - pH - STACK_GAP)
         else
-            local paneW = (w - PANE_GAP) / 2
-            groupsPane:ClearAllPoints()
-            groupsPane:SetPoint("TOPLEFT", body, "TOPLEFT")
-            groupsPane:SetSize(paneW, h)
-            playersPane:ClearAllPoints()
-            playersPane:SetPoint("TOPLEFT", groupsPane, "TOPRIGHT", PANE_GAP, 0)
-            playersPane:SetSize(paneW, h)
+            local availH = max(1, h - STACK_GAP)
+            local saved = ui.splitRatio or Browse.CharSettings().splitRatio or 0.50
+            local ratio = H.ClampSplitRatio(saved, availH)
+            ui.splitRatio = ratio
+            gH = max(MIN_PANE_H, floor(availH * ratio + 0.5))
+            if availH - gH < MIN_PANE_H then
+                gH = max(60, availH - MIN_PANE_H)
+            end
+            pH = max(60, availH - gH)
+        end
+        gFrame:ClearAllPoints()
+        gFrame:SetPoint("TOPLEFT", host, "TOPLEFT", 0, 0)
+        gFrame:SetPoint("TOPRIGHT", host, "TOPRIGHT", 0, 0)
+        gFrame:SetHeight(gH)
+
+        if splitter then
+            splitter:SetShown(canSplit)
+            if canSplit then
+                splitter:ClearAllPoints()
+                splitter:SetPoint("TOPLEFT", gFrame, "BOTTOMLEFT", 0, 0)
+                splitter:SetPoint("TOPRIGHT", gFrame, "BOTTOMRIGHT", 0, 0)
+                splitter:SetHeight(STACK_GAP)
+            end
+        end
+
+        pFrame:ClearAllPoints()
+        pFrame:SetPoint("TOPLEFT", gFrame, "BOTTOMLEFT", 0, -STACK_GAP)
+        pFrame:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0)
+        pFrame:SetHeight(pH)
+    end
+
+    if gFrame:IsShown() and not groupsPane.collapsed and groupsPane.lastEntries then
+        H.LayoutRows(groupsPane, groupsPane.lastEntries, groupsPane.lastHideGroupLevels)
+    end
+    if pFrame:IsShown() and not playersPane.collapsed and playersPane.lastEntries then
+        H.LayoutRows(playersPane, playersPane.lastEntries, playersPane.lastHideGroupLevels)
+    end
+end
+
+function H.LayoutBody(parent, sidebar)
+    local feedWrap = CreateFrame("Frame", nil, parent)
+    feedWrap:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 0, 0)
+    feedWrap:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, FOOTER_H)
+    parent.body = feedWrap
+    ui.feedWrap = feedWrap
+
+    -- Top feed segmented toggle bar ([All | Groups | Players] + Refresh)
+    local topBar = CreateFrame("Frame", nil, feedWrap)
+    topBar:SetPoint("TOPLEFT", feedWrap, "TOPLEFT", 0, 0)
+    topBar:SetPoint("TOPRIGHT", feedWrap, "TOPRIGHT", 0, 0)
+    topBar:SetHeight(FEED_BAR_H)
+    topBar:SetFrameLevel((Fn.Num(parent:GetFrameLevel()) or 10) + 8)
+    topBar:EnableMouse(true)
+    topBar:RegisterForDrag("LeftButton")
+    topBar:SetScript("OnDragStart", function()
+        local finder = parentFrame or _G.LFGParentFrame
+        if finder and not Fn.InCombatLocked() then
+            pcall(finder.SetMovable, finder, true)
+            pcall(finder.SetClampedToScreen, finder, true)
+            pcall(finder.StartMoving, finder)
         end
     end)
+    topBar:SetScript("OnDragStop", function()
+        local finder = parentFrame or _G.LFGParentFrame
+        if finder and not Fn.InCombatLocked() then
+            pcall(finder.StopMovingOrSizing, finder)
+        end
+    end)
+    local tbBg = topBar:CreateTexture(nil, "BACKGROUND")
+    tbBg:SetAllPoints()
+    tbBg:SetColorTexture(0.145, 0.125, 0.100, 0.96)
+    local tbRule = topBar:CreateTexture(nil, "BORDER")
+    tbRule:SetPoint("BOTTOMLEFT")
+    tbRule:SetPoint("BOTTOMRIGHT")
+    tbRule:SetHeight(1)
+    tbRule:SetColorTexture(unpack(C.paneBorder))
+
+    ui.feedSegBtns = {}
+    local segSpecs = {
+        { key = "all", text = "All", width = 56 },
+        { key = "group", text = "Groups", width = 72 },
+        { key = "player", text = "Players", width = 72 },
+    }
+    local sx = 10
+    for i = 1, #segSpecs do
+        local s = segSpecs[i]
+        local btn, lbl, edges = Style.CreateXiusSubTab(topBar, s.text, s.width, 22)
+        btn:SetPoint("LEFT", topBar, "LEFT", sx, 0)
+        btn:SetFrameLevel(topBar:GetFrameLevel() + 4)
+        btn:EnableMouse(true)
+        btn:SetScript("OnClick", function()
+            H.SetFeedMode(s.key)
+        end)
+        ui.feedSegBtns[s.key] = { btn = btn, lbl = lbl, edges = edges }
+        sx = sx + s.width + 4
+    end
+
+    local closeReserve = (ns.Shell and ns.Shell.CLOSE_RESERVE) or 30
+    local refreshBtn = Style.CreateBlizzardButton(topBar, "Refresh", 76, 22)
+    Style.FitButtonWidth(refreshBtn, 76, 22)
+    refreshBtn:SetPoint("RIGHT", topBar, "RIGHT", -(closeReserve + 6), 0)
+    refreshBtn:SetFrameLevel(topBar:GetFrameLevel() + 4)
+    refreshBtn:EnableMouse(true)
+    refreshBtn:SetScript("OnClick", function()
+        if browseHost and browseHost.RefreshButton and browseHost.RefreshButton.Click then
+            pcall(browseHost.RefreshButton.Click, browseHost.RefreshButton)
+        end
+        Browse.Refresh(true)
+    end)
+    ui.refreshBtn = refreshBtn
+
+    -- Stacked container holding Groups (top), draggable splitter, and Players (bottom)
+    local stackHost = CreateFrame("Frame", nil, feedWrap)
+    stackHost:SetPoint("TOPLEFT", topBar, "BOTTOMLEFT", 6, -6)
+    stackHost:SetPoint("BOTTOMRIGHT", feedWrap, "BOTTOMRIGHT", -6, 6)
+    ui.stackHost = stackHost
+
+    -- Interactive 10px vertical splitter bar centered over a crisp 2px bronze divider
+    local splitter = CreateFrame("Frame", nil, stackHost)
+    splitter:SetHeight(STACK_GAP)
+    splitter:SetFrameLevel((Fn.Num(stackHost:GetFrameLevel()) or 10) + 12)
+    splitter:EnableMouse(true)
+    local line = splitter:CreateTexture(nil, "ARTWORK")
+    line:SetHeight(2)
+    line:SetPoint("LEFT", splitter, "LEFT", 2, 0)
+    line:SetPoint("RIGHT", splitter, "RIGHT", -2, 0)
+    line:SetColorTexture(unpack(C.headerRule))
+    local grip = splitter:CreateTexture(nil, "OVERLAY")
+    grip:SetSize(36, 2)
+    grip:SetPoint("CENTER", splitter, "CENTER", 0, 0)
+    grip:SetColorTexture(0.85, 0.70, 0.36, 0.85)
+
+    local draggingSplit = false
+    local function StopSplitDrag()
+        if not draggingSplit then
+            return
+        end
+        draggingSplit = false
+        splitter:SetScript("OnUpdate", nil)
+        line:SetColorTexture(unpack(C.headerRule))
+        grip:SetColorTexture(0.85, 0.70, 0.36, 0.85)
+        if ui.splitRatio then
+            Browse.CharSettings().splitRatio = ui.splitRatio
+        end
+    end
+    splitter:SetScript("OnEnter", function()
+        line:SetColorTexture(1, 209 / 255, 0, 0.95)
+        grip:SetColorTexture(1, 0.92, 0.55, 1)
+    end)
+    splitter:SetScript("OnLeave", function()
+        if not draggingSplit then
+            line:SetColorTexture(unpack(C.headerRule))
+            grip:SetColorTexture(0.85, 0.70, 0.36, 0.85)
+        end
+    end)
+    splitter:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" or Fn.InCombatLocked() then
+            return
+        end
+        draggingSplit = true
+        line:SetColorTexture(1, 209 / 255, 0, 1)
+        grip:SetColorTexture(1, 0.95, 0.65, 1)
+        splitter:SetScript("OnUpdate", function()
+            if Fn.InCombatLocked() or not _G.GetCursorPosition then
+                StopSplitDrag()
+                return
+            end
+            local _, cy = _G.GetCursorPosition()
+            local scale = Fn.Num(stackHost:GetEffectiveScale()) or 1
+            local top = Fn.Num(stackHost:GetTop())
+            local h = Fn.Num(stackHost:GetHeight())
+            if not (cy and top and h and h > STACK_GAP and scale > 0) then
+                return
+            end
+            local availH = h - STACK_GAP
+            local rawG = top - (cy / scale)
+            H.SetSplitRatio(rawG / availH, false)
+        end)
+    end)
+    splitter:SetScript("OnMouseUp", StopSplitDrag)
+    splitter:SetScript("OnHide", StopSplitDrag)
+    ui.splitter = splitter
+    ui.SetSplitRatio = H.SetSplitRatio
+
+    groupsPane = H.BuildStackedPane(stackHost, "group", "No matching groups")
+    playersPane = H.BuildStackedPane(stackHost, "player", "No matching players")
+    ui.groupsPane = groupsPane
+    ui.playersPane = playersPane
+    ui.feedPane = groupsPane
+
+    stackHost:SetScript("OnSizeChanged", H.LayoutStackedPanes)
+    H.LayoutStackedPanes()
 end
 
 ---------------------------------------------------------------------------
@@ -2393,38 +2924,24 @@ end
 ---------------------------------------------------------------------------
 
 function H.UpdateHeaderGradient()
-    if not headerBackground or not headerFill or not filterFill or not filterTray then
-        return
-    end
-    local topR, topG, topB = C.headerTop[1], C.headerTop[2], C.headerTop[3]
-    local botR, botG, botB = C.headerBottom[1], C.headerBottom[2], C.headerBottom[3]
-    local hHeight = Fn.Num(headerBackground:GetHeight()) or 56
-    local tHeight = Fn.Num(filterTray:GetHeight()) or 50
-    local denom = hHeight + tHeight + 4
-    local progress = denom > 0 and (hHeight / denom) or 0.52
-    local seamR = topR + (botR - topR) * progress
-    local seamG = topG + (botG - topG) * progress
-    local seamB = topB + (botB - topB) * progress
-    Style.SetGradient(headerFill, "VERTICAL", seamR, seamG, seamB, 1, topR, topG, topB, 1)
-    Style.SetGradient(filterFill, "VERTICAL", botR, botG, botB, 1, seamR, seamG, seamB, 1)
 end
 
 function H.OnBrowsePanelShow()
-    if headerBackground then
-        headerBackground:Show()
+    local finder = parentFrame or _G.LFGParentFrame
+    if ns.Shell and ns.Shell.Ensure and finder then
+        ns.Shell.Ensure(finder)
+        ns.Shell.SyncActiveTab(finder)
     end
     H.SyncFinderSize()
-    H.LayoutPlaystyleFilter()
+    local char = Browse.CharSettings()
+    H.SetSidebarCollapsed(char.sidebarCollapsed == true)
+    H.SetFeedMode(char.feedMode or "all")
     H.LayoutFooterButtons()
-    H.UpdateHeaderGradient()
     Browse.Refresh(true)
     Browse.SyncSidePanels()
 end
 
 function H.OnBrowsePanelHide()
-    if headerBackground then
-        headerBackground:Hide()
-    end
     Browse.SyncSidePanels()
     H.DeferSyncFinderSize()
 end
@@ -2439,50 +2956,21 @@ function H.BuildBrowsePanel(host)
     end
     Style.EnsureFonts()
 
+    local shellH = (ns.Shell and ns.Shell.HEADER_H) or 0
     local panel = CreateFrame("Frame", "XiusLFGBrowsePanel", host)
     panel:SetFrameLevel((Fn.Num(host:GetFrameLevel()) or 1) + 10)
     panel:EnableMouse(true)
     panel:Hide()
-    panel:SetPoint("TOPLEFT", host, "TOPLEFT", 6, -82)
-    panel:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -6, 8)
-
-    headerBackground = CreateFrame("Frame", nil, host)
-    headerBackground:SetFrameLevel(Fn.Num(host:GetFrameLevel()) or 1)
-    headerBackground:EnableMouse(false)
-    headerBackground:SetPoint("TOPLEFT", host, "TOPLEFT", 6, -26)
-    headerBackground:SetPoint("BOTTOMRIGHT", panel, "TOPRIGHT", 0, 0)
-    headerFill = headerBackground:CreateTexture(nil, "BACKGROUND", nil, -6)
-    headerFill:SetAllPoints()
-    headerBackground:Hide()
-
-    local tray = H.BuildFilterTray(panel)
-
-    filterFill = panel:CreateTexture(nil, "BORDER", nil, 1)
-    filterFill:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
-    filterFill:SetPoint("BOTTOMRIGHT", tray, "BOTTOMRIGHT", 8, 0)
+    panel:SetPoint("TOPLEFT", host, "TOPLEFT", 3, -(shellH + 3))
+    panel:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -3, 3)
 
     local backing = panel:CreateTexture(nil, "BACKGROUND")
-    backing:SetPoint("TOPLEFT", tray, "BOTTOMLEFT", -8, 0)
-    backing:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0)
-    backing:SetColorTexture(unpack(C.window))
+    backing:SetAllPoints()
+    backing:SetColorTexture(unpack(C.paneBg))
 
-    local art = panel:CreateTexture(nil, "BORDER")
-    art:SetAllPoints(backing)
-    if Style.HasAtlas("groupfinder-background") then
-        art:SetAtlas("groupfinder-background", false)
-        art:SetAlpha(0.58)
-    else
-        art:SetTexture("Interface\\FrameGeneral\\UI-Background-Rock")
-        art:SetHorizTile(true)
-        art:SetVertTile(true)
-        art:SetAlpha(0.42)
-    end
-
-    tray:HookScript("OnSizeChanged", H.UpdateHeaderGradient)
-    H.UpdateHeaderGradient()
-
-    H.BuildPlaystyleDropdown(panel)
-    H.LayoutBody(panel, tray)
+    local sidebar = H.BuildFilterTray(panel)
+    H.BuildPlaystyleDropdown(ui.sidebarBody or panel)
+    H.LayoutBody(panel, sidebar)
     H.BuildFooter(panel)
     H.LayoutFooterButtons()
 
@@ -2490,7 +2978,6 @@ function H.BuildBrowsePanel(host)
     panel:SetScript("OnHide", H.OnBrowsePanelHide)
     panel:SetScript("OnSizeChanged", function()
         H.LayoutPlaystyleFilter()
-        H.UpdateHeaderGradient()
     end)
 
     mainFrame = panel
@@ -2566,6 +3053,9 @@ function H.TryAttach()
     parentFrame = finder
     listingFrame = _G.LFGListingFrame
     H.CaptureStockSize(finder)
+    if ns.Shell and ns.Shell.Ensure then
+        ns.Shell.Ensure(finder)
+    end
     local panel = H.BuildBrowsePanel(host)
     H.AttachFinderDragging(finder)
     H.AttachResizeHandle(panel, finder)
@@ -2737,9 +3227,6 @@ function H.FilterListings(all, transient)
 end
 
 function Browse.Refresh(force)
-    if ns.Whispers and ns.Whispers.RefreshListIfShown then
-        ns.Whispers.RefreshListIfShown()
-    end
     if Browse.ChatRestricted() then
         Listings.InvalidateAll()
     end
@@ -2752,9 +3239,6 @@ function Browse.Refresh(force)
 
     local hostResults = browseHost and Fn.Readable(browseHost.results, "table") or nil
     local all = Listings.CollectSearchResults(hostResults)
-    if ns.Whispers and ns.Whispers.SyncListings then
-        ns.Whispers.SyncListings(all)
-    end
 
     local groups, players, hiddenGroups, hiddenPlayers = H.FilterListings(all)
     local char = Browse.CharSettings()
@@ -2764,38 +3248,33 @@ function Browse.Refresh(force)
 
     if groupsPane then
         groupsPane:SetListings(groups, hiddenGroups, hideGroupLevels)
-        H.RefreshGroupRoleFilterIcons(groupsPane)
     end
     if playersPane then
         playersPane:SetListings(players, hiddenPlayers, false)
     end
-
-    local visible = #groups + #players
-    local hiddenTotal = Filters.GetHiddenListingCount()
-    if footerLabel then
-        if hiddenTotal > 0 then
-            footerLabel:SetText(format("%d listings (%d hidden)", visible, hiddenTotal))
-        else
-            footerLabel:SetText(format("%d listings", visible))
-        end
+    if H.LayoutStackedPanes then
+        H.LayoutStackedPanes()
     end
 
-    if whisperBtn then
-        local unread = ns.Whispers and ns.Whispers.GetUnreadCount and ns.Whispers.GetUnreadCount() or 0
-        if unread > 0 then
-            whisperBtn.label:SetText(format("Whispers (%d)", unread))
-        else
-            whisperBtn.label:SetText("Whispers")
+    local hiddenTotal = Filters.GetHiddenListingCount()
+    local unread = Fn.GetChatUnreadCount and Fn.GetChatUnreadCount() or 0
+    if footerLabel then
+        local txt = format("%d %s · %d %s",
+            #groups, #groups == 1 and "group" or "groups",
+            #players, #players == 1 and "player" or "players")
+        if hiddenTotal > 0 then
+            txt = txt .. format(" (%d hidden)", hiddenTotal)
         end
-        whisperBtn:SetUnreadGlow(Fn.IsFeatureEnabled("whisperList") and unread > 0)
+        if unread > 0 then
+            txt = txt .. format(" · %d unread", unread)
+        end
+        footerLabel:SetText(txt)
     end
 
     H.LayoutFooterButtons()
+    H.RefreshSidebarToggles()
     Browse.UpdateClassButtons()
     H.UpdateClearButton()
-    if playersPane then
-        H.RefreshPlayerRoleFilterIcons(playersPane)
-    end
     H.UpdatePlaystyleText()
 
     if minLevelEdit and not minLevelEdit:HasFocus() then
@@ -2803,9 +3282,6 @@ function Browse.Refresh(force)
     end
     if maxLevelEdit and not maxLevelEdit:HasFocus() then
         maxLevelEdit:SetText(char.maxLevel and tostring(char.maxLevel) or "")
-    end
-    if ns.Details and ns.Details.RefreshSelection and selectedEntry then
-        ns.Details.RefreshSelection(selectedEntry)
     end
     Browse.RefreshSelectionHighlight()
 end
@@ -2928,12 +3404,8 @@ function Browse.Toggle()
 end
 
 function Browse.ToggleWhispers()
-    if not Fn.IsFeatureEnabled("whisperList") then
-        return
-    end
-    if ns.Whispers and ns.Whispers.Toggle then
-        ns.Whispers.Toggle()
-        Browse.SyncSidePanels()
+    if ns.Chat and ns.Chat.UI and ns.Chat.UI.Toggle then
+        ns.Chat.UI.Toggle()
     end
 end
 

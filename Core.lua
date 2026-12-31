@@ -32,8 +32,7 @@ ns.Zones = ns.Zones or {}
 ns.Dungeons = ns.Dungeons or {}
 ns.Requests = ns.Requests or {}
 ns.GuildIgnore = ns.GuildIgnore or {}
-ns.Whispers = ns.Whispers or {}
-ns.Details = ns.Details or {}
+ns.Shell = ns.Shell or {}
 ns.Browse = ns.Browse or {}
 ns.Options = ns.Options or {}
 
@@ -52,7 +51,6 @@ Const.DEFAULT_BLACKLIST_WHISPER = "Sorry, your guild <[guild]> is blacklisted: [
 
 Const.DEFAULTS = {
     features = {
-        whisperList = true,
         detailsPanel = true,
         inviteWhisper = true,
         guildIgnoreReply = true,
@@ -74,10 +72,13 @@ Const.CHAR_DEFAULTS = {
     playstyles = { [1] = true, [2] = true, [3] = true, [4] = true },
     minLevel = nil,
     maxLevel = nil,
+    feedMode = "all",
+    sidebarCollapsed = false,
+    splitRatio = 0.50,
     listingSort = {
+        all = {},
         group = {},
         player = {},
-        whispers = {},
     },
     browseWidth = 1000,
     browseHeight = 600,
@@ -222,6 +223,35 @@ local function CopyDefaults(src, dest)
     return dest
 end
 
+function Fn.OpenWhisper(target)
+    target = Fn.Text(target)
+    if not target then
+        return false
+    end
+    if ns.Chat and ns.Chat.UI and type(ns.Chat.UI.OpenWhisper) == "function" then
+        local ok, handled = pcall(ns.Chat.UI.OpenWhisper, target)
+        if ok and handled then
+            return true
+        end
+    end
+    if type(_G.ChatFrame_SendTell) == "function" then
+        pcall(_G.ChatFrame_SendTell, target)
+        return true
+    end
+    return false
+end
+
+function Fn.GetChatUnreadCount()
+    if ns.Chat and ns.Chat.Fn and ns.Chat.Fn.IsEnabled and ns.Chat.Fn.IsEnabled()
+        and ns.Chat.History and type(ns.Chat.History.TotalUnread) == "function" then
+        local ok, count = pcall(ns.Chat.History.TotalUnread)
+        if ok then
+            return Fn.Num(count) or 0
+        end
+    end
+    return 0
+end
+
 function Fn.EnsureAccountDB()
     if type(_G.XiusLFGDB) ~= "table" then
         _G.XiusLFGDB = {}
@@ -246,7 +276,7 @@ function Fn.EnsureCharDB()
     local db = _G.XiusLFGCharDB
     CopyDefaults(Const.CHAR_DEFAULTS, db)
     if type(db.listingSort) ~= "table" then
-        db.listingSort = { group = {}, player = {}, whispers = {} }
+        db.listingSort = { all = {}, group = {}, player = {} }
     end
     State.char = db
     return db
@@ -321,12 +351,6 @@ function Fn.ApplyLive()
     if ns.Browse.Refresh then
         ns.Browse.Refresh()
     end
-    if ns.Whispers.ApplySettings then
-        ns.Whispers.ApplySettings()
-    end
-    if ns.Details.ApplySettings then
-        ns.Details.ApplySettings()
-    end
 end
 
 function Fn.ResetOptions()
@@ -359,8 +383,8 @@ local function SlashHandler(msg)
         return
     end
     if msg == "whispers" then
-        if ns.Browse.ToggleWhispers then
-            ns.Browse.ToggleWhispers()
+        if ns.Chat and ns.Chat.UI and ns.Chat.UI.Toggle then
+            ns.Chat.UI.Toggle()
         end
         return
     end
@@ -402,9 +426,6 @@ boot:SetScript("OnEvent", function(self, event, name)
             Fn.RegisterWithCore()
             if ns.GuildIgnore.OnLoaded then
                 ns.GuildIgnore.OnLoaded()
-            end
-            if ns.Whispers.OnLoaded then
-                ns.Whispers.OnLoaded()
             end
             if ns.Browse.OnLoaded then
                 ns.Browse.OnLoaded()
