@@ -4,6 +4,10 @@
 ]]
 
 local addonName, ns = ...
+
+local frameFlags = {
+    lFGAdded = setmetatable({}, { __mode = "k" }),
+}
 local Browse = ns.Browse
 local Filters = ns.Filters
 local Listings = ns.Listings
@@ -531,7 +535,8 @@ function H.SyncFinderSize()
     end
     H.CaptureStockSize(finder)
     local wantBrowse = H.IsBrowsePageActive()
-    if wantBrowse and not finder:IsVisible() then
+    local wantRides = ns.Rides and ns.Rides.IsFinderActive and ns.Rides.IsFinderActive()
+    if (wantBrowse or wantRides) and not finder:IsVisible() then
         return
     end
     if Fn.InCombatLocked() then
@@ -542,7 +547,7 @@ function H.SyncFinderSize()
         return
     end
     local w, h
-    if wantBrowse then
+    if wantBrowse or wantRides then
         if resizingActive then
             Browse.SyncSidePanels()
             return
@@ -556,7 +561,7 @@ function H.SyncFinderSize()
         local wantedH = max(MIN_H, min(MAX_H, char.browseHeight or DEFAULT_H))
         w = max(stockW, min(wantedW, maxW))
         h = max(stockH, min(wantedH, maxH))
-        sizingBrowse = true
+        sizingBrowse = wantBrowse
     else
         w = stockWidth or 384
         h = stockHeight or 480
@@ -823,8 +828,11 @@ end
 -- Rows
 ---------------------------------------------------------------------------
 
+H.membersByRole = { TANK = {}, HEALER = {}, DAMAGER = {} }
+H.roleList, H.rolePool, H.emptyList = {}, {}, {}
 function H.BuildGroupRoleList(entry)
-    local membersByRole = { TANK = {}, HEALER = {}, DAMAGER = {} }
+    local membersByRole = H.membersByRole
+    for _, bucket in pairs(membersByRole) do wipe(bucket) end
     local unreported = entry.numMembers or #(entry.members or {})
     for _, key in ipairs(ROLE_KEYS) do
         local bucket = membersByRole[key]
@@ -839,7 +847,7 @@ function H.BuildGroupRoleList(entry)
     end
     unreported = max(0, unreported)
 
-    local list = {}
+    local list = wipe(H.roleList)
     local cap = entry.numMembers or 5
     for _, key in ipairs(ROLE_KEYS) do
         local members = membersByRole[key]
@@ -850,7 +858,10 @@ function H.BuildGroupRoleList(entry)
             local count = min(#members + extra, max(cap, #members + extra) - #list)
             for i = 1, count do
                 local m = members[i]
-                insert(list, { role = key, class = m and m.class })
+                local index = #list + 1
+                local result = H.rolePool[index] or {}
+                result.role, result.class = key, m and m.class
+                H.rolePool[index], list[index] = result, result
             end
         end
     end
@@ -860,7 +871,7 @@ end
 function H.UpdateGroupBadges(row, entry)
     local total = Fn.Num(entry.numMembers)
     local isSummary = total and total > 10
-    local list = not isSummary and H.BuildGroupRoleList(entry) or {}
+    local list = not isSummary and H.BuildGroupRoleList(entry) or H.emptyList
     local count = isSummary and total or max(total or 0, #list)
     local largeGroup = not isSummary and count > 5
 
@@ -2605,10 +2616,10 @@ function H.TryAttach()
 
     if _G.Menu and type(_G.Menu.ModifyMenu) == "function" and host.OptionsButton then
         _G.Menu.ModifyMenu("MENU_LFG_LISTING_SETTINGS", function(owner, root)
-            if owner ~= browseHost.OptionsButton or root._xiusLFGAdded then
+            if owner ~= browseHost.OptionsButton or frameFlags.lFGAdded[root] then
                 return
             end
-            root._xiusLFGAdded = true
+            frameFlags.lFGAdded[root] = true
             root:CreateDivider()
             root:CreateButton("Xius LFG Settings", function()
                 if ns.Options and ns.Options.Open then
@@ -2699,11 +2710,13 @@ end
 -- Refresh
 ---------------------------------------------------------------------------
 
-function H.FilterListings(all)
+H.filteredGroups, H.filteredPlayers = {}, {}
+function H.FilterListings(all, transient)
     local char = Browse.CharSettings()
     H.EnsurePlaystyles(char)
     local prepared = Filters.Prepare(char)
-    local groups, players = {}, {}
+    local groups = transient and {} or wipe(H.filteredGroups)
+    local players = transient and {} or wipe(H.filteredPlayers)
     local hiddenGroups, hiddenPlayers = 0, 0
     for _, entry in ipairs(all) do
         if Filters.Matches(entry, char, prepared) then
@@ -3058,7 +3071,7 @@ end
 function Browse.DebugStatus()
     local hostResults = browseHost and Fn.Readable(browseHost.results, "table") or nil
     local all = Listings.CollectSearchResults(hostResults)
-    local groups, players, hiddenGroups, hiddenPlayers = H.FilterListings(all)
+    local groups, players, hiddenGroups, hiddenPlayers = H.FilterListings(all, true)
     local char = Browse.CharSettings()
     local prepared = Filters.Prepare(char)
     local shown = mainFrame and mainFrame:IsShown() and true or false

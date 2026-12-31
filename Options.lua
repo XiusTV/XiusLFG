@@ -16,6 +16,7 @@ local Options = ns.Options
 local SUB_TABS = {
     { id = "lfg", text = "LFG" },
     { id = "chat", text = "Chat" },
+    { id = "rides", text = "Rides" },
 }
 
 local ENABLE_ITEMS = {
@@ -550,6 +551,13 @@ function Options.Setup()
         resetTip = "Restore settings for the active tab. Saved conversations and browse filters stay.",
         onResetDefaults = function(spec)
             local tabId = spec and spec.activeSubTab or "lfg"
+            if tabId == "rides" then
+                local settings = ns.Rides.Settings()
+                settings.enabled, settings.WUBER, settings.WYFT = false, true, true
+                ns.Rides.Sync()
+                RefreshPage("rides")
+                return
+            end
             if tabId == "chat" and ns.Chat and ns.Chat.Options and ns.Chat.Options.ResetDefaults then
                 ns.Chat.Options.ResetDefaults()
                 RefreshPage("chat")
@@ -560,6 +568,10 @@ function Options.Setup()
         end,
         buildContent = function(_, api, spec, tabId)
             local subTab = tabId or (spec and spec.activeSubTab) or "lfg"
+            if subTab == "rides" then
+                ns.Rides.BuildOptions(api, function() RefreshPage("rides") end)
+                return
+            end
             if subTab == "chat" then
                 if ns.Chat and ns.Chat.Options and ns.Chat.Options.BuildChatTab then
                     ns.Chat.Options.BuildChatTab(api)

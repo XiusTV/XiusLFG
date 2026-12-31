@@ -317,6 +317,7 @@ function Fn.RegisterWithCore()
 end
 
 function Fn.ApplyLive()
+    if ns.Rides then ns.Rides.Sync() end
     if ns.Browse.Refresh then
         ns.Browse.Refresh()
     end
@@ -330,7 +331,8 @@ end
 
 function Fn.ResetOptions()
     local db = Fn.EnsureAccountDB()
-    db.options = {}
+    local rides = db.options.rides
+    db.options = { rides = rides }
     CopyDefaults(Const.DEFAULTS, db.options)
     Fn.ApplyLive()
 end

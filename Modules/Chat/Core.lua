@@ -789,9 +789,6 @@ function ns.OnLogin()
     if ns.Channels.RefreshJoined then
         ns.Channels.RefreshJoined()
     end
-    if ns.UI.OnLogin then
-        ns.UI.OnLogin()
-    end
 end
 
 local function OnEvent(_, event, ...)
@@ -813,17 +810,21 @@ local function OnEvent(_, event, ...)
         return
     end
     if event == "PLAYER_ENTERING_WORLD" then
-        if ns.UI.AnchorLauncher then
-            ns.UI.AnchorLauncher()
-        end
         if ns.UI.UpdateLauncher then
             ns.UI.UpdateLauncher()
+            if _G.C_Timer and _G.C_Timer.After and not State.launcherWorldRetry then
+                State.launcherWorldRetry = true
+                _G.C_Timer.After(0.25, function()
+                    State.launcherWorldRetry = nil
+                    ns.UI.UpdateLauncher()
+                end)
+            end
         end
         return
     end
     if event == "PLAYER_REGEN_ENABLED" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
-        if event == "PLAYER_REGEN_ENABLED" and State.pendingLauncherAnchor and ns.UI.AnchorLauncher then
-            ns.UI.AnchorLauncher()
+        if event == "PLAYER_REGEN_ENABLED" and State.pendingLauncherUpdate and ns.UI.UpdateLauncher then
+            ns.UI.UpdateLauncher()
         end
         if not Fn.ChatLocked() then
             if ns.History and ns.History.ReplayLockdownLines then
@@ -872,6 +873,10 @@ end
 
 local function SlashHandler(msg)
     msg = lower(gsub(tostring(msg or ""), "^%s+", ""))
+    if msg == "corner" and ns.UI.PrintLauncherStatus then
+        ns.UI.PrintLauncherStatus()
+        return
+    end
     if msg == "options" or msg == "config" or msg == "settings" then
         if ns.Options.Open then
             ns.Options.Open()

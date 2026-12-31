@@ -23,7 +23,6 @@ local min = math.min
 local CreateFrame = CreateFrame
 local UIParent = UIParent
 local GameTooltip = GameTooltip
-local InCombatLockdown = InCombatLockdown
 local hooksecurefunc = hooksecurefunc
 
 local C = {
@@ -515,53 +514,62 @@ local function QueueReflow()
     end
 end
 
-local function LauncherParent()
-    return _G.GeneralDockManager or UIParent
+H.launcherHosts = setmetatable({}, { __mode = "k" })
+H.launcherStrata = {
+    HIGH = "DIALOG",
+    DIALOG = "FULLSCREEN",
+    FULLSCREEN = "FULLSCREEN_DIALOG",
+    FULLSCREEN_DIALOG = "TOOLTIP",
+    TOOLTIP = "TOOLTIP",
+}
+
+function H.WatchLauncherHost(host)
+    if type(host) ~= "table" or not host.HookScript or H.launcherHosts[host] then
+        return
+    end
+    H.launcherHosts[host] = true
+    host:HookScript("OnShow", UI.UpdateLauncher)
+    host:HookScript("OnHide", UI.UpdateLauncher)
+end
+
+function H.PositionedChatHost(host)
+    host = Fn.Readable(host, "table")
+    if not host then return nil end
+    H.WatchLauncherHost(host)
+    if not Fn.SafeCall(host.IsVisible or host.IsShown, host) then return nil end
+    local left, bottom, width, height = Fn.SafeCall(host.GetRect, host)
+    if Fn.Num(left) and Fn.Num(bottom) and (Fn.Num(width) or 0) > 0 and (Fn.Num(height) or 0) > 0 then
+        return host
+    end
 end
 
 local function ChatHost()
-    local dock = _G.GENERAL_CHAT_DOCK
-    if dock and type(_G.FCFDock_GetSelectedWindow) == "function" then
-        local ok, selected = pcall(_G.FCFDock_GetSelectedWindow, dock)
-        if ok and selected then
-            return selected
-        end
-    end
-    if dock and dock.selected then
-        return dock.selected
-    end
-    return _G.ChatFrame1
+    local primary = H.PositionedChatHost(_G.ChatFrame1)
+    local dock = Fn.Readable(_G.GENERAL_CHAT_DOCK, "table") or Fn.Readable(_G.GeneralDockManager, "table")
+    local selected = dock and (Fn.SafeCall(_G.FCFDock_GetSelectedWindow, dock) or Fn.Readable(dock.selected))
+    return H.PositionedChatHost(_G.SELECTED_CHAT_FRAME) or H.PositionedChatHost(selected)
+        or primary or H.PositionedChatHost(_G.DEFAULT_CHAT_FRAME)
 end
 
-function UI.AnchorLauncher()
-    if not launcher then
-        return
-    end
-    if (InCombatLockdown and InCombatLockdown()) or (Fn.InCombatLocked and Fn.InCombatLocked()) then
-        State.pendingLauncherAnchor = true
-        return
-    end
-    State.pendingLauncherAnchor = nil
-    local parent = LauncherParent()
-    local chat = ChatHost()
-    if parent and launcher.GetParent and launcher:GetParent() ~= parent and launcher.SetParent then
-        launcher:SetParent(parent)
-    end
-    launcher:ClearAllPoints()
-    if chat then
-        local strata = (chat.GetFrameStrata and chat:GetFrameStrata()) or "MEDIUM"
-        launcher:SetFrameStrata(strata)
-        local level = ((chat.GetFrameLevel and chat:GetFrameLevel()) or 1) + 8
-        local scroll = chat.ScrollBar or _G.ChatFrame1ScrollBar
-        if scroll and scroll.GetFrameLevel then
-            level = max(level, (scroll:GetFrameLevel() or 1) + 2)
-        end
-        launcher:SetFrameLevel(level)
+function H.AnchorLauncher(chat)
+    if launcher.chatHost ~= chat then
+        launcher:ClearAllPoints()
         launcher:SetPoint("TOPRIGHT", chat, "TOPRIGHT", -22, -6)
-    else
-        launcher:SetFrameStrata("MEDIUM")
-        launcher:SetFrameLevel(20)
-        launcher:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -22, -6)
+        launcher.chatHost = chat
+    end
+    local strata = H.launcherStrata[Fn.Readable(Fn.SafeCall(chat.GetFrameStrata, chat), "string")] or "HIGH"
+    if launcher:GetFrameStrata() ~= strata then
+        launcher:SetFrameStrata(strata)
+    end
+    local chatLevel = Fn.SafeCall(chat.GetFrameLevel, chat)
+    local level = (Fn.Num(chatLevel) or 1) + 8
+    local scroll = Fn.Readable(chat.ScrollBar, "table") or Fn.Readable(_G.ChatFrame1ScrollBar, "table")
+    if scroll then
+        local scrollLevel = Fn.SafeCall(scroll.GetFrameLevel, scroll)
+        level = max(level, (Fn.Num(scrollLevel) or 1) + 2)
+    end
+    if launcher:GetFrameLevel() ~= level then
+        launcher:SetFrameLevel(level)
     end
 end
 
@@ -827,19 +835,38 @@ local function AcquireLine(index)
 end
 
 function UI.UpdateLauncher()
-    if not launcher then
+    if Fn.InCombatLocked() then
+        State.pendingLauncherUpdate = true
+        State.launcherStatus = "waiting for combat to end"
         return
     end
-    UI.AnchorLauncher()
-    local dock = _G.GeneralDockManager
-    local chat = ChatHost()
-    local chatVisible = (dock and dock.IsShown and dock:IsShown())
-        or (chat and chat.IsShown and chat:IsShown())
-        or (not dock and not chat)
-    local show = Fn.IsEnabled() and Settings().floating ~= false and (chatVisible and true or false)
-    launcher:SetShown(show)
+    State.pendingLauncherUpdate = nil
+    local enabled = Fn.IsEnabled() and Settings().floating ~= false
+    local chat = enabled and ChatHost()
+    if not chat then
+        State.launcherStatus = enabled and "waiting for visible, positioned chat" or "disabled in settings"
+        if launcher then launcher:Hide() end
+        return
+    end
+    if not launcher then H.CreateLauncher() end
+    H.AnchorLauncher(chat)
     local unread = History.TotalUnread and History.TotalUnread() or 0
     SetBadgeCount(launcher.badge, unread)
+    launcher:Show()
+    State.launcherStatus = "shown"
+end
+
+function UI.PrintLauncherStatus()
+    Fn.Print("Corner button exists=" .. tostring(launcher ~= nil) .. " (" .. (State.launcherStatus or "pending") .. ")")
+    if not launcher then return end
+    local point, relative, relativePoint, x, y = Fn.SafeCall(launcher.GetPoint, launcher, 1)
+    local anchor = relative and Fn.SafeCall(relative.GetName, relative)
+    Fn.Print(string.format("IsShown=%s IsVisible=%s alpha=%s strata=%s level=%s size=%sx%s",
+        tostring(Fn.SafeCall(launcher.IsShown, launcher)), tostring(Fn.SafeCall(launcher.IsVisible, launcher)),
+        tostring(Fn.SafeCall(launcher.GetAlpha, launcher)), tostring(Fn.SafeCall(launcher.GetFrameStrata, launcher)),
+        tostring(Fn.SafeCall(launcher.GetFrameLevel, launcher)), tostring(Fn.SafeCall(launcher.GetWidth, launcher)),
+        tostring(Fn.SafeCall(launcher.GetHeight, launcher))))
+    Fn.Print(string.format("anchor=%s %s %s (%s, %s)", tostring(point), tostring(anchor), tostring(relativePoint), tostring(x), tostring(y)))
 end
 
 local function RefreshTabs()
@@ -1801,19 +1828,21 @@ local function CreateMain()
     return frame
 end
 
-local function CreateLauncher()
-    if launcher then
-        return launcher
-    end
-    launcher = CreateFrame("Button", "XiusChatLauncher", LauncherParent())
+function H.CreateLauncher()
+    -- The dock can fade or hide independently of the chat frame.
+    launcher = CreateFrame("Button", "XiusChatLauncher", UIParent)
+    launcher:Hide()
     launcher:SetSize(C.LAUNCHER_SIZE, C.LAUNCHER_SIZE)
+    launcher:SetAlpha(1)
     launcher:SetClampedToScreen(true)
     launcher:EnableMouse(true)
-    launcher:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    launcher:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
 
     local icon = launcher:CreateTexture(nil, "ARTWORK")
     icon:SetAllPoints(launcher)
-    icon:SetTexture(C.LAUNCHER_TEX)
+    if icon:SetTexture(C.LAUNCHER_TEX) == false then
+        icon:SetTexture("Interface\\Icons\\INV_Misc_GroupNeedMore")
+    end
     icon:SetTexCoord(0, 1, 0, 1)
     icon:SetVertexColor(1, 1, 1, 1)
     if icon.SetSnapToPixelGrid then
@@ -1836,6 +1865,12 @@ local function CreateLauncher()
             end
             return
         end
+        if button == "MiddleButton" then
+            if rootNS.Rides and rootNS.Rides.ToggleStandalone then
+                rootNS.Rides.ToggleStandalone()
+            end
+            return
+        end
         if _G.IsShiftKeyDown and _G.IsShiftKeyDown() then
             History.MarkAllRead()
             UI.Refresh()
@@ -1850,6 +1885,7 @@ local function CreateLauncher()
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText("Xius Chat", 1, 0.82, 0)
         GameTooltip:AddLine("Left-Click: Open/Close Xius Chat", 1, 1, 1)
+        GameTooltip:AddLine("Middle-Click: Open Rides", 1, 1, 1)
         GameTooltip:AddLine("Right-Click: Options", 1, 1, 1)
         GameTooltip:AddLine("Shift+Left-Click: Mark All Read", 1, 1, 1)
         GameTooltip:Show()
@@ -1861,41 +1897,17 @@ local function CreateLauncher()
         GameTooltip:Hide()
     end)
 
-    if not State.launcherChatHooked then
-        State.launcherChatHooked = true
-        local onTabChange = function()
-            UI.UpdateLauncher()
+    if hooksecurefunc then
+        if type(_G.FCFDock_SelectWindow) == "function" then
+            hooksecurefunc("FCFDock_SelectWindow", UI.UpdateLauncher)
         end
-        if hooksecurefunc then
-            if type(_G.FCFDock_SelectWindow) == "function" then
-                hooksecurefunc("FCFDock_SelectWindow", onTabChange)
-            end
-            if type(_G.FCF_SelectDockFrame) == "function" then
-                hooksecurefunc("FCF_SelectDockFrame", onTabChange)
-            end
-            if type(_G.FCF_Tab_OnClick) == "function" then
-                hooksecurefunc("FCF_Tab_OnClick", onTabChange)
-            end
+        if type(_G.FCF_SelectDockFrame) == "function" then
+            hooksecurefunc("FCF_SelectDockFrame", UI.UpdateLauncher)
         end
-        local dock = _G.GeneralDockManager
-        if dock and dock.HookScript then
-            dock:HookScript("OnShow", onTabChange)
-            dock:HookScript("OnHide", onTabChange)
-            dock:HookScript("OnSizeChanged", function()
-                UI.AnchorLauncher()
-            end)
-        end
-        local cf1 = _G.ChatFrame1
-        if cf1 and cf1.HookScript then
-            cf1:HookScript("OnSizeChanged", function()
-                UI.AnchorLauncher()
-            end)
+        if type(_G.FCF_Tab_OnClick) == "function" then
+            hooksecurefunc("FCF_Tab_OnClick", UI.UpdateLauncher)
         end
     end
-
-    UI.AnchorLauncher()
-    UI.UpdateLauncher()
-    return launcher
 end
 
 function UI.ApplySettings()
@@ -1919,9 +1931,6 @@ function UI.ApplySettings()
         end
         UI.Refresh()
     else
-        UI.UpdateLauncher()
-    end
-    if launcher then
         UI.UpdateLauncher()
     end
 end
@@ -1967,9 +1976,4 @@ function UI.Toggle()
         return
     end
     UI.Show()
-end
-
-function UI.OnLogin()
-    CreateLauncher()
-    UI.ApplySettings()
 end
