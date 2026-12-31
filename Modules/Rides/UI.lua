@@ -3,11 +3,19 @@ local Rides = ns.Rides
 local Wire = Rides.Wire
 
 local form = {
-    network = "WUBER", fare = "1g", eta = "0", position = "1",
+    network = "WUBER", serviceType = "SUMMON", driverServiceType = "SUMMON",
+    fare = "1g", eta = "0", position = "1",
     destination = "", peer = "", driverDestination = "", driverFare = "1g",
+    eatsWaterRank = 7, eatsWaterStacks = 4, eatsFoodRank = 7, eatsFoodStacks = 2,
+    eatsFee = "50s",
     stage = "summoning", phase = "c",
 }
 Rides.Form = form
+local serviceItems = {
+    {value = "SUMMON", text = "Summon"},
+    {value = "PORTAL", text = "Mage Portal"},
+    {value = "EATS", text = "Food & Water"},
+}
 local networkItems = {
     {value = "WUBER", text = "Wuber / Open Market"},
     {value = "WYFT", text = "Wyft"},
@@ -83,6 +91,11 @@ function Rides.BuildOptions(api, redraw)
             redraw()
         end, network.value == "WUBER" and "Includes Wyft clients using Open Market." or "Uses Wyft's separate network.")
     end
+    api:AddCheckbox("Prioritize trusted drivers", function() return db.prioritizeTrusted ~= false end, function(value)
+        db.prioritizeTrusted = value and true or false
+        Rides.Sync()
+        redraw()
+    end, "Sort Friends, Guild members, and Recent Groupmates to the top of the Open Drivers list while still showing all drivers.")
     if not db.enabled then return end
 
     api:AddDropdown("Request network", networkItems, function() return form.network end, function(value)
@@ -144,13 +157,30 @@ function Rides.BuildOptions(api, redraw)
     end
 
     api:AddSection("Drive")
-    edit(api, "Advertised destination", "driverDestination", "The destination displayed to riders on the selected networks.")
-    fareEdit(api, "Advertised fare", "driverFare", false, "Wyft accepts 0c; stock Wuber hides fares below 1g (50s wire floor).")
-    api:AddButtonRow(driver and "Driver listing open" or "Driver listing closed", driver and "Go Offline" or "Go Online", function()
-        if driver then Rides.Close()
-        elseif invalidFare.driverFare then print("Use format: 2g5s10c") return
-        elseif not Rides.Open(form.driverDestination, Wire.ParseFare(form.driverFare)) then
-            Rides.status = "Enter a destination and a valid fare."
+    api:AddDropdown("Provider service", serviceItems, function() return form.driverServiceType end, function(value)
+        form.driverServiceType = value
+        redraw()
+    end, "Advertise as a Warlock Summon driver, Mage Portal provider, or Conjured Food & Water courier.")
+    edit(api, "Advertised destination", "driverDestination", "The destination displayed to riders on the selected networks (unused for Food & Water).")
+    fareEdit(api, "Advertised fare", "driverFare", false, "Wyft accepts 0c for summons; Food & Water requires at least 1c (default 50s); stock Wuber hides summon fares below 1g.")
+    local _, _, _, activeEatsProvider = Rides.State()
+    local isOnline = (form.driverServiceType == "EATS") and (activeEatsProvider ~= nil) or (driver ~= nil)
+    api:AddButtonRow(isOnline and "Provider listing open" or "Provider listing closed", isOnline and "Go Offline" or "Go Online", function()
+        if form.driverServiceType == "EATS" then
+            if activeEatsProvider then
+                Rides.CloseEats()
+            elseif invalidFare.driverFare then
+                print("Use format: 2g5s10c")
+                return
+            elseif not Rides.OpenEats(Wire.ParseFare(form.driverFare)) then
+                Rides.status = "Enter a valid Food & Water fee (at least 1c)."
+            end
+        else
+            if driver then Rides.Close()
+            elseif invalidFare.driverFare then print("Use format: 2g5s10c") return
+            elseif not Rides.Open(form.driverDestination, Wire.ParseFare(form.driverFare), form.driverServiceType) then
+                Rides.status = "Enter a destination and a valid fare."
+            end
         end
         redraw()
     end)

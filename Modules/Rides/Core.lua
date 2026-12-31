@@ -4,24 +4,64 @@ local Wire = Rides.Wire
 local now = GetTime
 local frame = CreateFrame("Frame")
 local drivers, requests, outgoing = {}, {}, {}
+local eats, eatsOrders = {}, {}
 local registered, preferred = {}, {}
-local ride, driver, pump, maintenance, discoverTimer
+local ride, driver, eatsOrder, eatsProvider, pump, maintenance, discoverTimer
 local lastSend, lastDiscovery, lastBeacon, lastReply = -math.huge, -math.huge, -math.huge, -math.huge
+local lastEatsBeacon, lastEatsReply = -math.huge, -math.huge
 local config
 local watchedRows = setmetatable({}, {__mode = "k"})
+local friendsCache, guildCache = {}, {}
+local RECENT_GROUP_CAP = 100
+local DEFAULT_RECENT_DAYS = 7
 
 function Rides.Watch(row)
     if row then watchedRows[row] = true end
 end
 
 Rides.drivers, Rides.requests = drivers, requests
+Rides.eats, Rides.eatsOrders = eats, eatsOrders
+Rides.friendsCache, Rides.guildCache = friendsCache, guildCache
 
 function Rides.Settings()
     local db = Fn.OptionsDB()
     if type(db.rides) ~= "table" then
-        db.rides = { enabled = false, WUBER = true, WYFT = true }
+        db.rides = { enabled = false, WUBER = true, WYFT = true, prioritizeTrusted = true, recentExpiryDays = DEFAULT_RECENT_DAYS }
     end
+    if db.rides.prioritizeTrusted == nil then db.rides.prioritizeTrusted = true end
+    if not db.rides.recentExpiryDays then db.rides.recentExpiryDays = DEFAULT_RECENT_DAYS end
     return db.rides
+end
+
+function Rides.RecentGroup()
+    local store = (Fn.EnsureCharDB and Fn.EnsureCharDB()) or Rides.Settings()
+    if type(store.ridesRecentGroup) ~= "table" then
+        store.ridesRecentGroup = {}
+    end
+    return store.ridesRecentGroup
+end
+
+function Rides.PruneRecentGroup(nowEpoch)
+    local recent = Rides.RecentGroup()
+    local t = nowEpoch or (time and time()) or 0
+    local days = Wire.Number(Rides.Settings().recentExpiryDays, 365) or DEFAULT_RECENT_DAYS
+    local cutoff = t - (days * 86400)
+    local keys = {}
+    for k, seen in pairs(recent) do
+        local ts = Wire.Number(seen, 9999999999)
+        if not ts or ts < cutoff then
+            recent[k] = nil
+        else
+            keys[#keys + 1] = k
+        end
+    end
+    if #keys > RECENT_GROUP_CAP then
+        table.sort(keys, function(a, b) return (recent[a] or 0) > (recent[b] or 0) end)
+        for i = RECENT_GROUP_CAP + 1, #keys do
+            recent[keys[i]] = nil
+        end
+    end
+    return recent
 end
 
 local function enabled(prefix)
@@ -38,7 +78,7 @@ local function changed(status)
 end
 
 function Rides.State()
-    return ride, driver
+    return ride, driver, eatsOrder, eatsProvider
 end
 
 local function stop(timer)
@@ -79,17 +119,21 @@ local function pumpQueue()
     return ok
 end
 
-local function queue(prefix, kind, channel, target, ...)
-    if not enabled(prefix) or not (C_Timer and C_Timer.NewTimer and C_ChatInfo and C_ChatInfo.SendAddonMessage)
+local function queueRaw(prefix, text, channel, target)
+    if not enabled(prefix) or not text or not (C_Timer and C_Timer.NewTimer and C_ChatInfo and C_ChatInfo.SendAddonMessage)
         or not usePrefix(prefix) or #outgoing >= 40 then return false end
-    local text = Wire.Encode(kind, ...)
-    if not text then return false end
     outgoing[#outgoing + 1] = {prefix = prefix, text = text, channel = channel, target = target}
     if not pump then
         local sent = pumpQueue()
         if sent == false then return false end
     end
     return true
+end
+
+local function queue(prefix, kind, channel, target, ...)
+    local text = Wire.Encode(kind, ...)
+    if not text then return false end
+    return queueRaw(prefix, text, channel, target)
 end
 
 local function direct(record, kind, ...)
@@ -175,8 +219,38 @@ local function sendBeacon(prefix, channel, target)
     if not driver then return false end
     local price = driver.fare
     local map, x, y = location()
+    local svc = (driver.serviceType == "PORTAL") and "Mage Portal" or "Summon"
     return queue(prefix, "D", channel, target, driver.destination, map, x, y, price,
-        "Portal", "open", 1, "", faction() or "", "2.3.0", "", "", "1", currentRealm(), "1")
+        svc, "open", 1, "", faction() or "", "2.3.0", "", "", "1", currentRealm(), "1")
+end
+
+local function sendEatsBeacon(prefix, channel, target, isOn)
+    if not eatsProvider then return false end
+    local side = faction() or "A"
+    local map = location()
+    local mapNum = Wire.Number(map, 99999) or 0
+    local text = Wire.EncodeEatsBeacon(
+        isOn ~= false, side,
+        eatsProvider.water or "r", eatsProvider.food or "r",
+        eatsProvider.fee, mapNum, eatsProvider.rank or 0,
+        eatsProvider.maxWater or 7, eatsProvider.maxFood or 7,
+        eatsProvider.readyWater, eatsProvider.readyFood
+    )
+    return queueRaw(prefix, text, channel, target)
+end
+
+local function broadcastEats(isOn)
+    local sent = false
+    for prefix in pairs(Wire.networks) do
+        if enabled(prefix) then
+            local id = room(prefix)
+            if id then
+                local ok = sendEatsBeacon(prefix, "CHANNEL", id, isOn)
+                sent = sent or ok
+            end
+        end
+    end
+    return sent
 end
 
 local function broadcast(kind)
@@ -208,8 +282,14 @@ local function expire()
     for key, row in pairs(drivers) do
         if row.expires <= t then drivers[key], changedRows = nil, true end
     end
+    for key, row in pairs(eats) do
+        if row.expires <= t then eats[key], changedRows = nil, true end
+    end
     for key, row in pairs(requests) do
         if row.expires <= t then requests[key], changedRows = nil, true end
+    end
+    for key, row in pairs(eatsOrders) do
+        if row.expires <= t then eatsOrders[key], changedRows = nil, true end
     end
     if ride and ride.state == "requested" and ride.expires <= t then
         direct(ride, "C", ride.id, "t")
@@ -219,8 +299,22 @@ local function expire()
         ride.retry = nil
         requestWire(ride)
     end
+    if eatsOrder and eatsOrder.state == "waiting" and eatsOrder.expires <= t then
+        local txt = Wire.EncodeEatsOrder("x", eatsOrder.id, "t")
+        queueRaw(eatsOrder.prefix, txt, "WHISPER", eatsOrder.peer)
+        eatsOrder.state = "noanswer"
+        changedRows = true
+    elseif eatsOrder and eatsOrder.state == "accepted" and eatsOrder.expires <= t then
+        local txt = Wire.EncodeEatsOrder("x", eatsOrder.id, "t")
+        queueRaw(eatsOrder.prefix, txt, "WHISPER", eatsOrder.peer)
+        eatsOrder.state = "timeout"
+        changedRows = true
+    end
     if driver and t - lastBeacon >= 60 then
         lastBeacon = broadcast("D") and t or t - 55
+    end
+    if eatsProvider and t - lastEatsBeacon >= 60 then
+        lastEatsBeacon = broadcastEats(true) and t or t - 55
     end
     if changedRows then changed() end
 end
@@ -231,7 +325,9 @@ local function scheduleMaintenance()
         maintenance = nil
         if not enabled() then return end
         expire()
-        if driver or next(drivers) or next(requests) or (ride and ride.state == "requested") then
+        if driver or eatsProvider or next(drivers) or next(eats) or next(requests) or next(eatsOrders)
+            or (ride and ride.state == "requested")
+            or (eatsOrder and (eatsOrder.state == "waiting" or eatsOrder.state == "accepted")) then
             scheduleMaintenance()
         end
     end
@@ -241,12 +337,15 @@ end
 function Rides.Discover(silent)
     if not enabled() or not (C_Timer and C_Timer.NewTimer) or now() - lastDiscovery < 20 then return false end
     lastDiscovery = now()
+    local side = faction()
+    local eatsAsk = side and Wire.EncodeEatsAsk(side) or nil
     local waiting = {}
     for prefix in pairs(Wire.networks) do
         if enabled(prefix) then
             local id = room(prefix)
             if id then
                 queue(prefix, "Q", "CHANNEL", id)
+                if eatsAsk then queueRaw(prefix, eatsAsk, "CHANNEL", id) end
             else
                 join(prefix)
                 waiting[prefix] = true
@@ -260,12 +359,15 @@ function Rides.Discover(silent)
             discoverTimer = nil
             for prefix in pairs(waiting) do
                 local id = enabled(prefix) and room(prefix)
-                if id then queue(prefix, "Q", "CHANNEL", id) end
+                if id then
+                    queue(prefix, "Q", "CHANNEL", id)
+                    if eatsAsk then queueRaw(prefix, eatsAsk, "CHANNEL", id) end
+                end
             end
         end)
     end
     if not silent then
-        changed("Finding drivers on the enabled networks.")
+        changed("Finding drivers and mages on the enabled networks.")
     end
     return true
 end
@@ -283,7 +385,12 @@ function Rides.Refresh()
             count = count + 1
         end
     end
-    local word = count == 1 and "driver" or "drivers"
+    for _, row in pairs(eats) do
+        if enabled(row.prefix) then
+            count = count + 1
+        end
+    end
+    local word = count == 1 and "listing" or "listings"
     local suffix = discovered and " (scanning...)" or ""
     changed("Refreshed · " .. count .. " " .. word .. suffix)
     return true
@@ -295,14 +402,15 @@ local function safeDestination(dest)
     return dest
 end
 
-function Rides.Open(destination, fare)
+function Rides.Open(destination, fare, serviceType)
     destination, fare = safeDestination(destination), Wire.Number(fare, 99999999)
     if not enabled() or not destination or not fare or not (C_Timer and C_Timer.NewTimer) then return false end
-    driver = {destination = destination, fare = fare}
+    local svc = (serviceType == "PORTAL") and "PORTAL" or "SUMMON"
+    driver = {destination = destination, fare = fare, serviceType = svc}
     for prefix in pairs(Wire.networks) do if enabled(prefix) then join(prefix) end end
     lastBeacon = now() - 60
     scheduleMaintenance()
-    changed("Driver listing is open.")
+    changed(svc == "PORTAL" and "Portal listing is open." or "Driver listing is open.")
     return true
 end
 
@@ -311,6 +419,84 @@ function Rides.Close()
     driver = nil
     broadcast("X")
     changed("Driver listing closed.")
+end
+
+local function scanConjuredBags()
+    if not GetItemCount then return "r", "r", 7, 7, nil, nil end
+    local wTotal, fTotal, maxW, maxF, readyW, readyF = 0, 0, 0, 0, 0, 0
+    for r = 1, 7 do
+        local bitVal = 2 ^ (r - 1)
+        local okW, wc = pcall(GetItemCount, Wire.EATS_WATER[r])
+        wc = okW and Wire.Number(wc, 999) or 0
+        if wc > 0 then
+            wTotal = math.min(999, wTotal + wc)
+            if wc >= Wire.EATS_STACK_SIZE then readyW = readyW + bitVal end
+            if r > maxW then maxW = r end
+        end
+        local okF, fc = pcall(GetItemCount, Wire.EATS_FOOD[r])
+        fc = okF and Wire.Number(fc, 999) or 0
+        if fc > 0 then
+            fTotal = math.min(999, fTotal + fc)
+            if fc >= Wire.EATS_STACK_SIZE then readyF = readyF + bitVal end
+            if r > maxF then maxF = r end
+        end
+    end
+    if IsSpellKnown then
+        for r = 1, 7 do
+            local okSW, knownW = pcall(IsSpellKnown, Wire.EATS_WATER_SPELLS[r])
+            if okSW and knownW and r > maxW then maxW = r end
+            local okSF, knownF = pcall(IsSpellKnown, Wire.EATS_FOOD_SPELLS[r])
+            if okSF and knownF and r > maxF then maxF = r end
+        end
+    end
+    if maxW == 0 then maxW = 7 end
+    if maxF == 0 then maxF = 7 end
+    return (wTotal > 0 and wTotal or "r"), (fTotal > 0 and fTotal or "r"), maxW, maxF, readyW, readyF
+end
+
+function Rides.OpenEats(fee, waterStock, foodStock, maxWater, maxFood)
+    fee = Wire.Number(fee, 99999999)
+    if not enabled() or not fee or fee < 1 or not (C_Timer and C_Timer.NewTimer) then
+        changed("Enter a valid Food & Water fee (at least 1c, e.g. 50s).")
+        return false
+    end
+    local wStock, fStock, mw, mf, rw, rf = scanConjuredBags()
+    eatsProvider = {
+        fee = fee,
+        water = waterStock ~= nil and waterStock or wStock,
+        food = foodStock ~= nil and foodStock or fStock,
+        maxWater = Wire.Number(maxWater, 7) or mw,
+        maxFood = Wire.Number(maxFood, 7) or mf,
+        readyWater = rw,
+        readyFood = rf,
+        rank = 0,
+    }
+    for prefix in pairs(Wire.networks) do if enabled(prefix) then join(prefix) end end
+    lastEatsBeacon = now() - 60
+    broadcastEats(true)
+    scheduleMaintenance()
+    changed("Food & Water listing is open.")
+    return true
+end
+
+function Rides.CloseEats()
+    if not eatsProvider then return end
+    broadcastEats(false)
+    eatsProvider = nil
+    changed("Food & Water listing closed.")
+end
+
+function Rides.FormatAd(serviceType, destination, fareCopper)
+    local svc = Wire.Text(serviceType) or "SUMMON"
+    local fareNum = Wire.Number(fareCopper, 99999999)
+    local fareStr = (fareNum and Wire.FormatFare(fareNum)) or "1g"
+    local dest = safeDestination(destination) or "Capital"
+    if svc == "EATS" then
+        return "[XRide] Conjured food & water, up to 6 stacks for " .. fareStr .. ". I come to you. Whisper me."
+    elseif svc == "PORTAL" then
+        return "[XRide] Mage Portal to " .. dest .. " for " .. fareStr .. ". Whisper me."
+    end
+    return "[XRide] Summon to " .. dest .. " for " .. fareStr .. ". Whisper me."
 end
 
 local letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -427,6 +613,143 @@ function Rides.RitualUpdate(key, phase, clicks, required)
     return direct(r, "G", r.id, phase, Wire.Number(clicks, 9) or 0, Wire.Number(required, 9) or 0, "", 0)
 end
 
+local eatsTerminal = {
+    declined=true, busy=true, stock=true, noanswer=true,
+    cancelled=true, mcancel=true, bcancel=true, off=true,
+    reach=true, handover=true, timeout=true, delivered=true, gone=true,
+}
+
+local orderChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+local function orderID()
+    local chars = {}
+    for i = 1, 6 do
+        local index = math.random(#orderChars)
+        chars[i] = orderChars:sub(index, index)
+    end
+    return table.concat(chars)
+end
+
+function Rides.OrderEats(prefix, target, waterItem, waterStacks, foodItem, foodStacks, fee)
+    if not enabled(prefix) then
+        changed("Selected ride network is disabled.")
+        return false
+    end
+    local peer, key = Wire.Peer(target)
+    if not peer or not key then
+        changed("Enter a valid mage name.")
+        return false
+    end
+    local my, full = currentName()
+    if key == my or key == full then
+        changed("You cannot order Food & Water from yourself.")
+        return false
+    end
+    local rowsText, totalStacks = Wire.FormatEatsRows(waterItem, waterStacks, foodItem, foodStacks)
+    if not rowsText then
+        changed("Select 1 to 6 total stacks of water/food.")
+        return false
+    end
+    if eatsOrder and not eatsTerminal[eatsOrder.state] then
+        if eatsOrder.state == "waiting" then
+            local cancelMsg = Wire.EncodeEatsOrder("x", eatsOrder.id, "c")
+            queueRaw(eatsOrder.prefix, cancelMsg, "WHISPER", eatsOrder.peer)
+            eatsOrder = nil
+        else
+            changed("Active Food & Water order with " .. (eatsOrder.peer or "?") .. " (" .. tostring(eatsOrder.state) .. "). Cancel it first.")
+            return false
+        end
+    end
+    local map = location()
+    local mapNum = Wire.Number(map, 99999)
+    if not mapNum or mapNum < 1 then
+        mapNum = (faction() == "H") and 1454 or 1453
+    end
+    local level = UnitLevel and Wire.Number(UnitLevel("player"), 99) or nil
+    local resting = IsResting and (IsResting() and "1" or "0") or nil
+    local id = orderID()
+    local wireMsg = Wire.EncodeEatsOrder("o", id, mapNum, rowsText, level, resting)
+    if not wireMsg or not queueRaw(prefix, wireMsg, "WHISPER", peer) then
+        changed("Could not send Food & Water order.")
+        return false
+    end
+    local entry = eats[prefix .. ":" .. key .. ":EATS"]
+    local feeCopper = Wire.Number(fee, 99999999) or (entry and entry.fare) or Wire.EATS_DEFAULT_FEE
+    eatsOrder = {
+        prefix = prefix, peer = peer, key = key, id = id,
+        rowsText = rowsText, stacks = totalStacks, fare = feeCopper,
+        state = "waiting", expires = now() + 45,
+    }
+    scheduleMaintenance()
+    changed("Food & Water ordered from " .. peer .. ".")
+    return true
+end
+
+function Rides.AcceptEats(orderKey, scrollState)
+    local o = eatsOrders[orderKey]
+    if not o or o.state ~= "waiting" then return false end
+    local msg = Wire.EncodeEatsOrder("a", o.id, scrollState ~= nil and scrollState or 0)
+    if not msg or not queueRaw(o.prefix, msg, "WHISPER", o.peer) then return false end
+    o.state, o.expires = "accepted", now() + 1800
+    changed("Accepted Food & Water order from " .. o.peer .. ".")
+    return true
+end
+
+function Rides.DeclineEats(orderKey, why)
+    local o = eatsOrders[orderKey]
+    if not o or eatsTerminal[o.state] then return false end
+    local msg = Wire.EncodeEatsOrder("d", o.id, why or "d")
+    if not msg or not queueRaw(o.prefix, msg, "WHISPER", o.peer) then return false end
+    o.state, o.expires = (why == "s" and "stock") or (why == "b" and "busy") or "declined", now() + 30
+    changed("Declined Food & Water order.")
+    return true
+end
+
+function Rides.CancelEats(orderKey, why)
+    local o = orderKey and eatsOrders[orderKey] or (not orderKey and eatsOrder)
+    if not o or eatsTerminal[o.state] then return false end
+    local msg = Wire.EncodeEatsOrder("x", o.id, why or "c")
+    if not msg or not queueRaw(o.prefix, msg, "WHISPER", o.peer) then return false end
+    o.state, o.expires = "cancelled", now() + 30
+    changed("Food & Water order cancelled.")
+    return true
+end
+
+function Rides.EatsStage(orderKey, stage)
+    local o = eatsOrders[orderKey]
+    if not o or o.state ~= "accepted" then return false end
+    local map, x, y = location()
+    local mapNum = Wire.Number(map, 99999)
+    local msg
+    if mapNum and mapNum >= 1 and type(x) == "number" and type(y) == "number" then
+        msg = Wire.EncodeEatsOrder("m", o.id, stage, mapNum, x, y)
+    else
+        msg = Wire.EncodeEatsOrder("m", o.id, stage, "", "", "")
+    end
+    if not msg or not queueRaw(o.prefix, msg, "WHISPER", o.peer) then return false end
+    o.stage = stage
+    changed("Food & Water stage updated.")
+    return true
+end
+
+function Rides.ConfirmEatsDelivery()
+    if not eatsOrder or eatsTerminal[eatsOrder.state] or eatsOrder.state == "waiting" then return false end
+    local msg = Wire.EncodeEatsOrder("g", eatsOrder.id)
+    if not msg or not queueRaw(eatsOrder.prefix, msg, "WHISPER", eatsOrder.peer) then return false end
+    eatsOrder.state = "delivered"
+    changed("Food & Water delivery confirmed.")
+    return true
+end
+
+function Rides.RateEats(stars, tag)
+    if not eatsOrder or eatsOrder.state ~= "delivered" then return false end
+    local s = Wire.Number(stars, 5)
+    if not s or s < 1 then return false end
+    local msg = Wire.EncodeEatsOrder("t", eatsOrder.id, s, tag or "")
+    if not msg or not queueRaw(eatsOrder.prefix, msg, "WHISPER", eatsOrder.peer) then return false end
+    changed("Food & Water rating sent.")
+    return true
+end
+
 function Rides.Acknowledge(kind)
     if not ride or terminal[ride.state] or ride.state == "requested" or (kind ~= "Y" and kind ~= "L") then return false end
     local ok = direct(ride, kind, ride.id)
@@ -434,19 +757,27 @@ function Rides.Acknowledge(kind)
     return ok
 end
 
+local function clearDriverKeys(prefix, key)
+    local base = prefix .. ":" .. key
+    drivers[base] = nil
+    drivers[base .. ":SUMMON"] = nil
+    drivers[base .. ":PORTAL"] = nil
+end
+
 local function hearDriver(prefix, key, peer, kind, f)
-    local entryKey = prefix .. ":" .. key
     if kind == "X" then
-        drivers[entryKey] = nil
+        clearDriverKeys(prefix, key)
     else
         local row = Wire.Beacon(f)
         if row and row.paused then
-            drivers[entryKey] = nil
+            clearDriverKeys(prefix, key)
             changed()
             return
         end
         local side = faction()
         if not row or (side and row.faction ~= "" and row.faction ~= side) then return end
+        local svc = row.serviceType or "SUMMON"
+        local entryKey = prefix .. ":" .. key .. ":" .. svc
         row.prefix, row.peer, row.expires = prefix, peer, now() + 150
         if not drivers[entryKey] then
             local count = 0
@@ -531,6 +862,106 @@ local function hearRide(r, kind, f)
     changed()
 end
 
+local function hearEats(prefix, key, peer, channel, f)
+    local row = Wire.EatsBeacon(f)
+    if not row then return end
+    local side = faction()
+    if side and row.faction ~= side then return end
+    if row.ask then
+        if not eatsProvider then return end
+        if channel == "WHISPER" then
+            sendEatsBeacon(prefix, "WHISPER", peer, true)
+        elseif now() - lastEatsReply >= 15
+            and (channel == "CHANNEL" or channel == "GUILD" or channel == "PARTY" or channel == "RAID") then
+            lastEatsReply = now()
+            sendEatsBeacon(prefix, "WHISPER", peer, true)
+        end
+        return
+    end
+    if channel ~= "CHANNEL" and channel ~= "WHISPER" then return end
+    local entryKey = prefix .. ":" .. key .. ":EATS"
+    if row.paused then
+        eats[entryKey] = nil
+        changed()
+        return
+    end
+    row.prefix, row.peer, row.expires = prefix, peer, now() + 150
+    if not eats[entryKey] then
+        local count = 0
+        for _ in pairs(eats) do count = count + 1 end
+        if count >= 50 then return end
+    end
+    eats[entryKey] = row
+    scheduleMaintenance()
+    changed()
+end
+
+local eatsDeclineState = { b = "busy", f = "busy", s = "stock", n = "noanswer", d = "declined" }
+local eatsCancelState = { c = "mcancel", o = "off", t = "timeout", r = "reach", h = "handover" }
+
+local function hearEatsOrder(prefix, peer, key, f)
+    local msg = Wire.DecodeEatsOrder(f)
+    if not msg then return end
+    local oid = prefix .. ":" .. key .. ":" .. msg.id
+    if msg.sub == "o" then
+        if not eatsProvider then
+            queueRaw(prefix, Wire.EncodeEatsOrder("d", msg.id, "b"), "WHISPER", peer)
+            return
+        end
+        if eatsOrders[oid] then return end
+        local waitingCount = 0
+        for _, row in pairs(eatsOrders) do
+            if row.state == "waiting" then waitingCount = waitingCount + 1 end
+        end
+        if waitingCount >= 3 then
+            queueRaw(prefix, Wire.EncodeEatsOrder("d", msg.id, "f"), "WHISPER", peer)
+            return
+        end
+        eatsOrders[oid] = {
+            prefix = prefix, peer = peer, key = key, id = msg.id,
+            map = msg.map, rows = msg.rows, rowsText = msg.rowsText, stacks = msg.stacks,
+            level = msg.level, rest = msg.rest, fare = eatsProvider.fee,
+            state = "waiting", expires = now() + 45,
+        }
+        scheduleMaintenance()
+        changed("New Food & Water order from " .. peer .. ".")
+        return
+    end
+    if eatsOrder and not eatsTerminal[eatsOrder.state]
+        and eatsOrder.id == msg.id and eatsOrder.key == key and eatsOrder.prefix == prefix then
+        if msg.sub == "a" and eatsOrder.state == "waiting" then
+            eatsOrder.state, eatsOrder.scroll, eatsOrder.expires = "accepted", msg.scroll, now() + 1800
+            changed("Food & Water order accepted by " .. peer .. ".")
+        elseif msg.sub == "d" then
+            eatsOrder.state = eatsDeclineState[msg.why] or "declined"
+            changed("Food & Water order " .. eatsOrder.state .. ".")
+        elseif msg.sub == "x" then
+            eatsOrder.state = eatsCancelState[msg.why] or "mcancel"
+            changed("Food & Water order cancelled (" .. eatsOrder.state .. ").")
+        elseif msg.sub == "m" and eatsOrder.state == "accepted" then
+            eatsOrder.stage, eatsOrder.map, eatsOrder.x, eatsOrder.y = msg.stage, msg.map, msg.x, msg.y
+            if msg.scroll ~= nil then eatsOrder.scroll = msg.scroll end
+            changed()
+        end
+        return
+    end
+    local row = eatsOrders[oid]
+    if not row or eatsTerminal[row.state] then return end
+    if msg.sub == "x" then
+        row.state, row.expires = "bcancel", now() + 30
+        changed("Food & Water order cancelled by " .. peer .. ".")
+    elseif msg.sub == "g" then
+        row.state, row.expires = "delivered", now() + 30
+        changed("Food & Water delivery confirmed by " .. peer .. ".")
+    elseif msg.sub == "w" then
+        row.buyerMap, row.buyerX, row.buyerY = msg.map, msg.x, msg.y
+        changed()
+    elseif msg.sub == "t" then
+        row.stars, row.tag = msg.stars, msg.tag
+        changed()
+    end
+end
+
 function Rides.Receive(prefix, message, channel, sender, channelName)
     prefix, channel = Wire.Text(prefix), Wire.Text(channel)
     if not enabled(prefix) then return end
@@ -541,6 +972,16 @@ function Rides.Receive(prefix, message, channel, sender, channelName)
     local kind, f = Wire.Decode(message)
     if not kind then return end
     if channel == "CHANNEL" and not Wire.Channel(prefix, channelName) then return end
+    if kind == "E" then
+        hearEats(prefix, key, peer, channel, f)
+        return
+    end
+    if kind == "O" then
+        if channel == "WHISPER" then
+            hearEatsOrder(prefix, peer, key, f)
+        end
+        return
+    end
     if kind == "Q" and driver then
         if channel == "WHISPER" then
             sendBeacon(prefix, "WHISPER", peer)
@@ -600,6 +1041,11 @@ function Rides.HandleSystemMessage(msg)
         ride = nil
         updated = true
     end
+    if eatsOrder and eatsOrder.state == "waiting" and eatsOrder.key == missingKey then
+        eatsOrder.state = "gone"
+        eatsOrder = nil
+        updated = true
+    end
     for entryKey, row in pairs(drivers) do
         local _, rowKey = Wire.Peer(row.peer)
         if rowKey == missingKey then
@@ -607,10 +1053,105 @@ function Rides.HandleSystemMessage(msg)
             updated = true
         end
     end
+    for entryKey, row in pairs(eats) do
+        local _, rowKey = Wire.Peer(row.peer)
+        if rowKey == missingKey then
+            eats[entryKey] = nil
+            updated = true
+        end
+    end
     if updated then
         changed("Driver " .. missing .. " is offline.")
     end
     return updated
+end
+
+local function wipeTable(t)
+    for k in pairs(t) do t[k] = nil end
+end
+
+function Rides.RefreshFriends()
+    wipeTable(friendsCache)
+    if C_FriendList and C_FriendList.GetNumFriends and C_FriendList.GetFriendInfoByIndex then
+        local okN, count = pcall(C_FriendList.GetNumFriends)
+        count = okN and Wire.Number(count, 500) or 0
+        for i = 1, count do
+            local okI, info = pcall(C_FriendList.GetFriendInfoByIndex, i)
+            if okI and not Wire.Hidden(info) and type(info) == "table" then
+                local _, key = Wire.Peer(info.name)
+                if key then friendsCache[key] = true end
+            end
+        end
+    end
+    if C_BattleNet and C_BattleNet.GetFriendAccountInfo then
+        local total = 0
+        if BNGetNumFriends then
+            local okB, n = pcall(BNGetNumFriends)
+            total = okB and Wire.Number(n, 500) or 0
+        end
+        for i = 1, total do
+            local okA, acc = pcall(C_BattleNet.GetFriendAccountInfo, i)
+            if okA and not Wire.Hidden(acc) and type(acc) == "table" then
+                local game = acc.gameAccountInfo
+                if not Wire.Hidden(game) and type(game) == "table" then
+                    local prog = Wire.Text(game.clientProgram)
+                    if not prog or prog == "WoW" then
+                        local _, key = Wire.Peer(game.characterName)
+                        if key then friendsCache[key] = true end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function Rides.RefreshGuild()
+    wipeTable(guildCache)
+    if not (IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo) then
+        return
+    end
+    local okN, count = pcall(GetNumGuildMembers)
+    count = okN and Wire.Number(count, 2000) or 0
+    for i = 1, count do
+        local okG, name = pcall(GetGuildRosterInfo, i)
+        if okG then
+            local _, key = Wire.Peer(name)
+            if key then guildCache[key] = true end
+        end
+    end
+end
+
+function Rides.RecordGroupMembers(nowEpoch)
+    if not GetNumGroupMembers or not UnitName then return end
+    local okN, count = pcall(GetNumGroupMembers)
+    count = okN and Wire.Number(count, 40) or 0
+    if count <= 1 then return end
+    local inRaid = IsInRaid and IsInRaid()
+    local prefix = inRaid and "raid" or "party"
+    local limit = inRaid and count or (count - 1)
+    local my, full = currentName()
+    local t = nowEpoch or (time and time()) or 0
+    local recent = Rides.RecentGroup()
+    for i = 1, limit do
+        local okU, first, last = pcall(UnitName, prefix .. i)
+        if okU then
+            local cleanFirst = Wire.Text(first)
+            local cleanLast = Wire.Text(last)
+            local combined = cleanFirst and (cleanLast and cleanLast ~= "" and (cleanFirst .. "-" .. cleanLast) or cleanFirst) or nil
+            local _, key = Wire.Peer(combined)
+            if key and key ~= my and key ~= full then
+                recent[key] = t
+            end
+        end
+    end
+    Rides.PruneRecentGroup(t)
+end
+
+function Rides.RefreshTrust()
+    Rides.RefreshFriends()
+    Rides.RefreshGuild()
+    Rides.RecordGroupMembers()
+    Rides.PruneRecentGroup()
 end
 
 function Rides.Sync()
@@ -623,14 +1164,27 @@ function Rides.Sync()
     end
     for key, row in pairs(requests) do if not enabled(row.prefix) then requests[key] = nil end end
     for key, row in pairs(drivers) do if not enabled(row.prefix) then drivers[key] = nil end end
+    for key, row in pairs(eats) do if not enabled(row.prefix) then eats[key] = nil end end
+    for key, row in pairs(eatsOrders) do if not enabled(row.prefix) then eatsOrders[key] = nil end end
     if ride and not enabled(ride.prefix) then ride = nil end
+    if eatsOrder and not enabled(eatsOrder.prefix) then eatsOrder = nil end
     if enabled() and (enabled("WUBER") or enabled("WYFT")) then
         frame:RegisterEvent("CHAT_MSG_ADDON")
         frame:RegisterEvent("CHAT_MSG_SYSTEM")
+        frame:RegisterEvent("FRIENDLIST_UPDATE")
+        frame:RegisterEvent("BN_FRIEND_INFO_CHANGED")
+        frame:RegisterEvent("GUILD_ROSTER_UPDATE")
+        frame:RegisterEvent("GROUP_ROSTER_UPDATE")
+        Rides.RefreshTrust()
     else
         frame:UnregisterEvent("CHAT_MSG_ADDON")
         frame:UnregisterEvent("CHAT_MSG_SYSTEM")
+        frame:UnregisterEvent("FRIENDLIST_UPDATE")
+        frame:UnregisterEvent("BN_FRIEND_INFO_CHANGED")
+        frame:UnregisterEvent("GUILD_ROSTER_UPDATE")
+        frame:UnregisterEvent("GROUP_ROSTER_UPDATE")
         driver = nil
+        eatsProvider = nil
         stop(pump)
         stop(maintenance)
         stop(discoverTimer)
@@ -646,6 +1200,15 @@ frame:SetScript("OnEvent", function(self, event, prefix, message, channel, sende
         Rides.Sync()
     elseif event == "CHAT_MSG_SYSTEM" then
         Rides.HandleSystemMessage(prefix)
+    elseif event == "FRIENDLIST_UPDATE" or event == "BN_FRIEND_INFO_CHANGED" then
+        Rides.RefreshFriends()
+        changed()
+    elseif event == "GUILD_ROSTER_UPDATE" then
+        Rides.RefreshGuild()
+        changed()
+    elseif event == "GROUP_ROSTER_UPDATE" then
+        Rides.RecordGroupMembers()
+        changed()
     elseif event == "CHAT_MSG_ADDON" then
         if Wire.Text(channel) == "CHANNEL" and not Wire.Text(name) then
             local id = Wire.Number(localID, 1000)

@@ -64,13 +64,54 @@ local BADGE = {
     WUBER_TXT = { 1, 209 / 255, 0, 1 },
     WYFT_BG = { 0.08, 0.20, 0.28, 0.95 },
     WYFT_TXT = { 0.42, 0.82, 1, 1 },
+    FRIEND_BG = { 0.06, 0.20, 0.19, 0.95 },
+    FRIEND_TXT = { 0.25, 0.88, 0.82, 1 },
+    FRIEND_TINT = { 0.06, 0.22, 0.21, 0.24 },
+    GUILD_BG = { 0.06, 0.22, 0.07, 0.95 },
+    GUILD_TXT = { 0.25, 1, 0.25, 1 },
+    GUILD_TINT = { 0.06, 0.22, 0.07, 0.22 },
+    RECENT_BG = { 0.07, 0.15, 0.26, 0.95 },
+    RECENT_TXT = { 0.40, 0.70, 1, 1 },
+    RECENT_TINT = { 0.07, 0.14, 0.25, 0.22 },
+    SUMMON_BG = { 0.20, 0.10, 0.26, 0.95 },
+    SUMMON_TXT = { 0.78, 0.56, 1, 1 },
+    PORTAL_BG = { 0.08, 0.18, 0.32, 0.95 },
+    PORTAL_TXT = { 0.45, 0.80, 1, 1 },
+    EATS_BG = { 0.08, 0.22, 0.14, 0.95 },
+    EATS_TXT = { 0.40, 0.95, 0.62, 1 },
     ONLINE = { 0.25, 0.90, 0.35, 1 },
     GOLD = { 1, 209 / 255, 0, 1 },
     MUTED = { 0.50, 0.50, 0.50, 1 },
 }
 
+local SERVICE_STYLES = {
+    SUMMON = { bg = BADGE.SUMMON_BG, txt = BADGE.SUMMON_TXT, text = "SUMMON", width = 62, label = "Summon" },
+    PORTAL = { bg = BADGE.PORTAL_BG, txt = BADGE.PORTAL_TXT, text = "PORTAL", width = 56, label = "Mage Portal" },
+    EATS = { bg = BADGE.EATS_BG, txt = BADGE.EATS_TXT, text = "FOOD/WATER", width = 86, label = "Food & Water" },
+}
+
+local SERVICE_FILTER_ORDER = {
+    { value = "ALL", text = "All" },
+    { value = "SUMMON", text = "Summons" },
+    { value = "PORTAL", text = "Portals" },
+    { value = "EATS", text = "Food & Water" },
+}
+
+local MODE_PILL_ORDER = {
+    { value = "SUMMON", text = "Summon" },
+    { value = "PORTAL", text = "Portal" },
+    { value = "EATS", text = "Food/Water" },
+}
+
+local TRUST_STYLES = {
+    FRIEND = { bg = BADGE.FRIEND_BG, txt = BADGE.FRIEND_TXT, tint = BADGE.FRIEND_TINT, tip = "Trusted: Friend" },
+    GUILD = { bg = BADGE.GUILD_BG, txt = BADGE.GUILD_TXT, tint = BADGE.GUILD_TINT, tip = "Trusted: Guild member" },
+    RECENT = { bg = BADGE.RECENT_BG, txt = BADGE.RECENT_TXT, tint = BADGE.RECENT_TINT, tip = "Trusted: Recent group" },
+}
+
 local F = {}
 local activePanels = setmetatable({}, { __mode = "k" })
+local rowEntries = setmetatable({}, { __mode = "k" })
 local standaloneFrame = nil
 local dropMenu = nil
 local dropCatcher = nil
@@ -113,13 +154,31 @@ function F.PaintBox(frame, bg, border)
     frame:SetBackdropBorderColor(border[1], border[2], border[3], border[4] or 1)
 end
 
+function F.ApplyOuterChrome(frame)
+    if not frame or not frame.SetBackdrop then
+        return
+    end
+    if ns.Fn and ns.Fn.GuardBackdrop then
+        ns.Fn.GuardBackdrop(frame)
+    end
+    frame:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = C.panelBorderTexture or "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = false,
+        edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    frame:SetBackdropColor(C.window[1], C.window[2], C.window[3], C.window[4] or 1)
+    frame:SetBackdropBorderColor(C.panelBorder[1], C.panelBorder[2], C.panelBorder[3], C.panelBorder[4] or 1)
+end
+
 function F.ApplyPanelTheme(panel)
     if not panel then
         return
     end
     local classic = F.IsClassicTheme()
-    local border = classic and C.panelBorder or { 0.29, 0.29, 0.31, 0.95 }
-    local paneBorder = classic and C.paneBorder or { 0.29, 0.29, 0.31, 0.90 }
+    local border = C.panelBorder
+    local paneBorder = classic and C.paneBorder or { 0.42, 0.31, 0.19, 0.88 }
     if panel._isStandalone and panel._hostFrame then
         local Lib = F.SettingsLib()
         if Lib and Lib.ApplyFrameTheme then
@@ -127,12 +186,10 @@ function F.ApplyPanelTheme(panel)
                 darkBg = true,
                 alpha = 0.96,
             })
-            panel._appliedCoreTheme = true
-        elseif panel._hostFrame.SetBackdropBorderColor then
-            panel._hostFrame:SetBackdropBorderColor(unpack(border))
         end
-    end
-    if panel.SetBackdropBorderColor then
+        F.ApplyOuterChrome(panel._hostFrame)
+        panel._appliedCoreTheme = true
+    elseif panel.SetBackdropBorderColor then
         panel:SetBackdropBorderColor(unpack(border))
     end
     if panel.leftPane and panel.leftPane.SetBackdropBorderColor then
@@ -409,6 +466,7 @@ function F.MakeFormRow(parent, y, labelText, placeholder, tooltipText)
     lbl:SetJustifyH("LEFT")
     lbl:SetWordWrap(false)
     lbl:SetTextColor(0.88, 0.85, 0.78)
+    row.label = lbl
 
     local box, eb = F.MakeInput(row, 24, placeholder)
     box:SetPoint("LEFT", lbl, "RIGHT", 8, 0)
@@ -419,6 +477,63 @@ function F.MakeFormRow(parent, y, labelText, placeholder, tooltipText)
         F.SetTooltip(box, labelText, tooltipText)
     end
     return box, eb, row
+end
+
+function F.MakeEatsItemRow(parent, y, labelText, rankKey, stacksKey, panel)
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetHeight(24)
+    row:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, y)
+    row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -12, y)
+
+    local lbl = Style.Label(row, labelText, "XiusLFGTextFont")
+    lbl:SetPoint("LEFT", row, "LEFT", 0, 0)
+    lbl:SetWidth(124)
+    lbl:SetJustifyH("LEFT")
+    lbl:SetWordWrap(false)
+    lbl:SetTextColor(0.88, 0.85, 0.78)
+
+    local rankBtn, rankLbl = Style.CreateDarkButton(row, "Rank 7", "GameFontHighlightSmall")
+    rankBtn:SetSize(74, 22)
+    rankBtn:SetPoint("LEFT", lbl, "RIGHT", 8, 0)
+    F.SetTooltip(rankBtn, labelText .. " Rank", "Click to cycle conjured rank (R1-R7).")
+    rankBtn:SetScript("OnClick", function()
+        local cur = Wire.Number(Rides.Form[rankKey], 7) or 7
+        Rides.Form[rankKey] = (cur % 7) + 1
+        panel:Refresh()
+    end)
+
+    local minusBtn = Style.CreateDarkButton(row, "-", "GameFontNormalSmall")
+    minusBtn:SetSize(24, 22)
+    minusBtn:SetPoint("LEFT", rankBtn, "RIGHT", 8, 0)
+    minusBtn:SetScript("OnClick", function()
+        local cur = Wire.Number(Rides.Form[stacksKey], 6) or 0
+        Rides.Form[stacksKey] = max(0, cur - 1)
+        panel:Refresh()
+    end)
+
+    local stacksFS = Style.Label(row, "0 stacks", "XiusLFGTextFont")
+    stacksFS:SetWidth(68)
+    stacksFS:SetPoint("LEFT", minusBtn, "RIGHT", 6, 0)
+    stacksFS:SetJustifyH("CENTER")
+
+    local plusBtn = Style.CreateDarkButton(row, "+", "GameFontNormalSmall")
+    plusBtn:SetSize(24, 22)
+    plusBtn:SetPoint("LEFT", stacksFS, "RIGHT", 6, 0)
+    plusBtn:SetScript("OnClick", function()
+        local cur = Wire.Number(Rides.Form[stacksKey], 6) or 0
+        local otherKey = (stacksKey == "eatsWaterStacks") and "eatsFoodStacks" or "eatsWaterStacks"
+        local other = Wire.Number(Rides.Form[otherKey], 6) or 0
+        if cur + other < Wire.EATS_MAX_STACKS then
+            Rides.Form[stacksKey] = cur + 1
+        end
+        panel:Refresh()
+    end)
+
+    row.rankBtn = rankBtn
+    row.rankLbl = rankLbl
+    row.stacksFS = stacksFS
+    row:Hide()
+    return row
 end
 
 function F.ParseAndFormatFare(box, key, optional)
@@ -460,10 +575,37 @@ function F.BuildLeftPane(panel, leftPane)
     locCol:SetPoint("RIGHT", fareCol, "LEFT", -28, 0)
     locCol:SetTextColor(unpack(C.textMuted))
 
+    -- Service-type filter strip (All / Summons / Portals / Food & Water)
+    local svcBar = CreateFrame("Frame", nil, leftPane)
+    svcBar:SetPoint("TOPLEFT", leftPane.header, "BOTTOMLEFT", 0, 0)
+    svcBar:SetPoint("TOPRIGHT", leftPane.header, "BOTTOMRIGHT", 0, 0)
+    svcBar:SetHeight(28)
+    local svcBg = svcBar:CreateTexture(nil, "BACKGROUND")
+    svcBg:SetAllPoints()
+    svcBg:SetColorTexture(unpack(C.subFilterBg))
+    local svcRule = svcBar:CreateTexture(nil, "BORDER")
+    svcRule:SetPoint("BOTTOMLEFT")
+    svcRule:SetPoint("BOTTOMRIGHT")
+    svcRule:SetHeight(1)
+    svcRule:SetColorTexture(unpack(C.subFilterRule))
+    panel.svcBar = svcBar
+    panel.svcButtons = {}
+    for i = 1, #SERVICE_FILTER_ORDER do
+        local opt = SERVICE_FILTER_ORDER[i]
+        local btn = Style.CreateDarkButton(svcBar, opt.text, "GameFontHighlightSmall")
+        btn:SetHeight(20)
+        btn._serviceValue = opt.value
+        btn:SetScript("OnClick", function()
+            Model.SetService(opt.value)
+            panel:Refresh()
+        end)
+        panel.svcButtons[i] = btn
+    end
+
     -- Default Locations sub-bar (cleanly unclipped 2-column chip grid)
     local locSection = CreateFrame("Frame", nil, leftPane)
-    locSection:SetPoint("TOPLEFT", leftPane.header, "BOTTOMLEFT", 0, 0)
-    locSection:SetPoint("TOPRIGHT", leftPane.header, "BOTTOMRIGHT", 0, 0)
+    locSection:SetPoint("TOPLEFT", svcBar, "BOTTOMLEFT", 0, 0)
+    locSection:SetPoint("TOPRIGHT", svcBar, "BOTTOMRIGHT", 0, 0)
     local locBg = locSection:CreateTexture(nil, "BACKGROUND")
     locBg:SetAllPoints()
     locBg:SetColorTexture(unpack(C.subFilterBg))
@@ -543,13 +685,25 @@ function F.AcquireDriverRow(panel, index)
     row = CreateFrame("Button", nil, panel.scrollContent)
     row:SetHeight(DRIVER_ROW_H)
 
+    local trustBg = row:CreateTexture(nil, "BACKGROUND", nil, -1)
+    trustBg:SetAllPoints()
+    trustBg:Hide()
+    row.trustBg = trustBg
+
     local selBg = row:CreateTexture(nil, "BACKGROUND")
     selBg:SetAllPoints()
     selBg:SetColorTexture(unpack(C.rowSelected))
     selBg:Hide()
     row.selBg = selBg
 
-    local marker = row:CreateTexture(nil, "ARTWORK")
+    local trustBar = row:CreateTexture(nil, "ARTWORK")
+    trustBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -1)
+    trustBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 1)
+    trustBar:SetWidth(2)
+    trustBar:Hide()
+    row.trustBar = trustBar
+
+    local marker = row:CreateTexture(nil, "ARTWORK", nil, 1)
     marker:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -1)
     marker:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 1)
     marker:SetWidth(2)
@@ -583,7 +737,7 @@ function F.AcquireDriverRow(panel, index)
 
     local peerFS = Style.Label(row, "", "XiusLFGListingActivityFont")
     peerFS:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 10, 6)
-    peerFS:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -76, 6)
+    peerFS:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -126, 6)
     peerFS:SetJustifyH("LEFT")
     peerFS:SetWordWrap(false)
     peerFS:SetTextColor(BADGE.MUTED[1], BADGE.MUTED[2], BADGE.MUTED[3])
@@ -598,9 +752,63 @@ function F.AcquireDriverRow(panel, index)
     badge.fs = badgeFS
     row.badge = badge
 
+    local svcBadge = CreateFrame("Frame", nil, row, _G.BackdropTemplateMixin and "BackdropTemplate" or nil)
+    svcBadge:SetSize(62, 16)
+    svcBadge:SetPoint("RIGHT", badge, "LEFT", -4, 0)
+    F.PaintBox(svcBadge, BADGE.SUMMON_BG, BADGE.SUMMON_TXT)
+    local svcFS = Style.Label(svcBadge, "SUMMON", "GameFontHighlightSmall")
+    svcFS:SetPoint("CENTER", 0, 0)
+    svcBadge.fs = svcFS
+    row.svcBadge = svcBadge
+
+    local trustBadge = CreateFrame("Frame", nil, row, _G.BackdropTemplateMixin and "BackdropTemplate" or nil)
+    trustBadge:SetSize(52, 16)
+    trustBadge:SetPoint("RIGHT", svcBadge, "LEFT", -4, 0)
+    F.PaintBox(trustBadge, BADGE.FRIEND_BG, BADGE.FRIEND_TXT)
+    local trustFS = Style.Label(trustBadge, "", "GameFontHighlightSmall")
+    trustFS:SetPoint("CENTER", 0, 0)
+    trustBadge.fs = trustFS
+    trustBadge:Hide()
+    row.trustBadge = trustBadge
+
     row:SetScript("OnClick", function(self)
         if self._entryKey and Model.SelectDriver(self._entryKey) then
             panel:Refresh()
+        end
+    end)
+    row:SetScript("OnEnter", function(self)
+        local e = rowEntries[self]
+        if not (e and GameTooltip) then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(e.destination, 1, 1, 1)
+        local st = SERVICE_STYLES[e.serviceType] or SERVICE_STYLES.SUMMON
+        GameTooltip:AddDoubleLine("Service", st.label, 0.75, 0.75, 0.75, st.txt[1], st.txt[2], st.txt[3])
+        GameTooltip:AddDoubleLine(e.serviceType == "EATS" and "Mage" or "Driver", e.peer, 0.75, 0.75, 0.75, 1, 1, 1)
+        GameTooltip:AddDoubleLine("Fare", e.fare, 0.75, 0.75, 0.75, BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3])
+        GameTooltip:AddDoubleLine("Network", F.NetworkLabel(e.prefix), 0.75, 0.75, 0.75, 0.9, 0.9, 0.9)
+        if e.serviceType == "EATS" then
+            local wTxt = e.water == "r" and "Ready" or tostring(e.water or 0)
+            local fTxt = e.food == "r" and "Ready" or tostring(e.food or 0)
+            GameTooltip:AddDoubleLine("Stock (W / F)", wTxt .. " / " .. fTxt, 0.75, 0.75, 0.75, 0.8, 0.95, 0.85)
+        end
+        local ts = e.trust and TRUST_STYLES[e.trust]
+        if ts then
+            local tipText = ts.tip
+            if e.trust == "RECENT" and e.trustSeen then
+                local age = Model.FormatRelativeAge(e.trustSeen)
+                if age then
+                    tipText = "Trusted: Grouped " .. age
+                end
+            end
+            GameTooltip:AddLine(tipText, ts.txt[1], ts.txt[2], ts.txt[3])
+        end
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
         end
     end)
 
@@ -623,9 +831,28 @@ function F.BuildRightPane(panel, rightPane)
     local reqHead = Style.Label(host, "Custom Ride Request", "XiusLFGListingHeadingFont")
     reqHead:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -8)
     reqHead:SetTextColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3])
+    panel.reqHead = reqHead
 
-    local peerBox, peerEB = F.MakeFormRow(host, -26, "Driver", "Driver whisper name...",
-        "Enter the driver's full whisper name, or click a driver row on the left.")
+    panel.reqModeBtns = {}
+    for i = #MODE_PILL_ORDER, 1, -1 do
+        local opt = MODE_PILL_ORDER[i]
+        local b = Style.CreateDarkButton(host, opt.text, "GameFontHighlightSmall")
+        b:SetSize(opt.value == "EATS" and 72 or 56, 18)
+        if i == #MODE_PILL_ORDER then
+            b:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -6)
+        else
+            b:SetPoint("RIGHT", panel.reqModeBtns[i + 1], "LEFT", -4, 0)
+        end
+        b._modeValue = opt.value
+        b:SetScript("OnClick", function()
+            Rides.Form.serviceType = opt.value
+            panel:Refresh()
+        end)
+        panel.reqModeBtns[i] = b
+    end
+
+    local peerBox, peerEB, peerRow = F.MakeFormRow(host, -28, "Driver", "Driver whisper name...",
+        "Enter the provider's full whisper name, or click a listing row on the left.")
     peerEB:SetScript("OnTextChanged", function(self, userInput)
         peerBox.placeholder:SetShown((self:GetText() or "") == "")
         if userInput then
@@ -633,8 +860,9 @@ function F.BuildRightPane(panel, rightPane)
         end
     end)
     panel.peerBox = peerBox
+    panel.peerRow = peerRow
 
-    local destBox, destEB = F.MakeFormRow(host, -54, "Destination", "Destination (e.g. Stormwind)...",
+    local destBox, destEB, destRow = F.MakeFormRow(host, -56, "Destination", "Destination (e.g. Stormwind)...",
         "Use the destination advertised by the driver, or click a Default Location on the left.")
     destEB:SetScript("OnTextChanged", function(self, userInput)
         destBox.placeholder:SetShown((self:GetText() or "") == "")
@@ -643,8 +871,9 @@ function F.BuildRightPane(panel, rightPane)
         end
     end)
     panel.destBox = destBox
+    panel.destRow = destRow
 
-    local fareBox, fareEB = F.MakeFormRow(host, -82, "Maximum fare", "1g",
+    local fareBox, fareEB, fareRow = F.MakeFormRow(host, -84, "Maximum fare", "1g",
         "Example: 2g5s10c, 1g, or 50s. An acceptance above this amount is declined.")
     fareEB:SetScript("OnTextChanged", function(self, userInput)
         fareBox.placeholder:SetShown((self:GetText() or "") == "")
@@ -657,8 +886,9 @@ function F.BuildRightPane(panel, rightPane)
         F.ParseAndFormatFare(fareBox, "fare", false)
     end)
     panel.fareBox = fareBox
+    panel.fareRow = fareRow
 
-    local offerBox, offerEB = F.MakeFormRow(host, -110, "Optional offer", "Leave blank for requested fare...",
+    local offerBox, offerEB, offerRow = F.MakeFormRow(host, -112, "Optional offer", "Leave blank for requested fare...",
         "Example: 2g5s10c. Leave blank to send the requested fare without a separate offer.")
     offerEB:SetScript("OnTextChanged", function(self, userInput)
         offerBox.placeholder:SetShown((self:GetText() or "") == "")
@@ -671,11 +901,31 @@ function F.BuildRightPane(panel, rightPane)
         F.ParseAndFormatFare(offerBox, "offer", true)
     end)
     panel.offerBox = offerBox
+    panel.offerRow = offerRow
+
+    -- Food & Water dynamic rows (share y = -56, -84, -112 when serviceType == "EATS")
+    panel.eatsWaterRow = F.MakeEatsItemRow(host, -56, "Water", "eatsWaterRank", "eatsWaterStacks", panel)
+    panel.eatsFoodRow = F.MakeEatsItemRow(host, -84, "Food", "eatsFoodRank", "eatsFoodStacks", panel)
+    local eatsFeeBox, eatsFeeEB, eatsFeeRow = F.MakeFormRow(host, -112, "Order fee", "50s",
+        "Example: 2g5s10c or 50s. Paid in the trade window when the Mage delivers.")
+    eatsFeeEB:SetScript("OnTextChanged", function(self, userInput)
+        eatsFeeBox.placeholder:SetShown((self:GetText() or "") == "")
+        if userInput then
+            Rides.Form.eatsFee = Wire.Text(self:GetText()) or ""
+        end
+    end)
+    eatsFeeEB:SetScript("OnEditFocusLost", function()
+        eatsFeeBox:SetBackdropBorderColor(unpack(C.inputBorder))
+        F.ParseAndFormatFare(eatsFeeBox, "eatsFee", false)
+    end)
+    eatsFeeRow:Hide()
+    panel.eatsFeeBox = eatsFeeBox
+    panel.eatsFeeRow = eatsFeeRow
 
     local netRow = CreateFrame("Frame", nil, host)
     netRow:SetHeight(24)
-    netRow:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -138)
-    netRow:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -138)
+    netRow:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -140)
+    netRow:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -140)
 
     local netLbl = Style.Label(netRow, "Network", "XiusLFGTextFont")
     netLbl:SetPoint("LEFT", netRow, "LEFT", 0, 0)
@@ -687,7 +937,7 @@ function F.BuildRightPane(panel, rightPane)
     netBtn:SetHeight(24)
     netBtn:SetPoint("LEFT", netLbl, "RIGHT", 8, 0)
     netBtn:SetPoint("RIGHT", netRow, "RIGHT", 0, 0)
-    F.SetTooltip(netBtn, "Target Network", "Matches the selected driver card automatically. Click to switch for custom requests.")
+    F.SetTooltip(netBtn, "Target Network", "Matches the selected listing card automatically. Click to switch for custom requests.")
     netBtn:SetScript("OnClick", function()
         local wuber, wyft = Model.EnabledNetworks()
         if wuber and wyft then
@@ -702,11 +952,27 @@ function F.BuildRightPane(panel, rightPane)
     panel.reqNetBtn = netBtn
     panel.reqNetLbl = netBtnLbl
 
-    local sendBtn = Style.CreateBurgundyButton(host, "Send Request", "XiusLFGHeadingFont")
+    local sendBtn, sendBtnLbl = Style.CreateBurgundyButton(host, "Send Request", "XiusLFGHeadingFont")
     sendBtn:SetHeight(26)
-    sendBtn:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -166)
-    sendBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -166)
+    sendBtn:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -168)
+    sendBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -168)
     sendBtn:SetScript("OnClick", function()
+        if Rides.Form.serviceType == "EATS" then
+            F.ParseAndFormatFare(eatsFeeBox, "eatsFee", false)
+            if Rides.InvalidFare.eatsFee then
+                panel:Refresh()
+                return
+            end
+            local wRank = Wire.Number(Rides.Form.eatsWaterRank, 7) or 7
+            local fRank = Wire.Number(Rides.Form.eatsFoodRank, 7) or 7
+            local wStacks = Wire.Number(Rides.Form.eatsWaterStacks, 6) or 0
+            local fStacks = Wire.Number(Rides.Form.eatsFoodStacks, 6) or 0
+            local feeCopper = Wire.ParseFare(Rides.Form.eatsFee)
+            Rides.OrderEats(Rides.Form.network, Rides.Form.peer,
+                Wire.EATS_WATER[wRank], wStacks, Wire.EATS_FOOD[fRank], fStacks, feeCopper)
+            panel:Refresh()
+            return
+        end
         F.ParseAndFormatFare(fareBox, "fare", false)
         F.ParseAndFormatFare(offerBox, "offer", true)
         if Rides.InvalidFare.fare or Rides.InvalidFare.offer then
@@ -719,11 +985,12 @@ function F.BuildRightPane(panel, rightPane)
         panel:Refresh()
     end)
     panel.sendBtn = sendBtn
+    panel.sendBtnLbl = sendBtnLbl
 
     local activeBar = CreateFrame("Frame", nil, host, _G.BackdropTemplateMixin and "BackdropTemplate" or nil)
-    activeBar:SetHeight(44)
-    activeBar:SetPoint("TOPLEFT", sendBtn, "BOTTOMLEFT", 0, -6)
-    activeBar:SetPoint("TOPRIGHT", sendBtn, "BOTTOMRIGHT", 0, -6)
+    activeBar:SetHeight(42)
+    activeBar:SetPoint("TOPLEFT", sendBtn, "BOTTOMLEFT", 0, -4)
+    activeBar:SetPoint("TOPRIGHT", sendBtn, "BOTTOMRIGHT", 0, -4)
     F.PaintBox(activeBar, C.subFilterBg, C.panelBorder)
     activeBar:Hide()
 
@@ -738,14 +1005,24 @@ function F.BuildRightPane(panel, rightPane)
     cancelBtn:SetSize(72, 18)
     cancelBtn:SetPoint("BOTTOMLEFT", activeBar, "BOTTOMLEFT", 8, 4)
     cancelBtn:SetScript("OnClick", function()
-        Rides.Cancel()
+        local activeRide, _, activeEats = Rides.State()
+        if activeEats and (not activeRide or Rides.Form.serviceType == "EATS") then
+            Rides.CancelEats()
+        else
+            Rides.Cancel()
+        end
         panel:Refresh()
     end)
-    local acceptBtn = Style.CreateDarkButton(activeBar, "Accepted", "GameFontNormalSmall")
+    local acceptBtn, acceptBtnLbl = Style.CreateDarkButton(activeBar, "Accepted", "GameFontNormalSmall")
     acceptBtn:SetSize(80, 18)
     acceptBtn:SetPoint("LEFT", cancelBtn, "RIGHT", 6, 0)
     acceptBtn:SetScript("OnClick", function()
-        Rides.Acknowledge("Y")
+        local activeRide, _, activeEats = Rides.State()
+        if activeEats and (not activeRide or Rides.Form.serviceType == "EATS") then
+            Rides.ConfirmEatsDelivery()
+        else
+            Rides.Acknowledge("Y")
+        end
         panel:Refresh()
     end)
     local arrivedBtn = Style.CreateDarkButton(activeBar, "Arrived", "GameFontNormalSmall")
@@ -755,20 +1032,40 @@ function F.BuildRightPane(panel, rightPane)
         Rides.Acknowledge("L")
         panel:Refresh()
     end)
+    activeBar.acceptBtnLbl = acceptBtnLbl
+    activeBar.arrivedBtn = arrivedBtn
     panel.activeBar = activeBar
 
     -- Horizontal divider between Request and Drive (fits cleanly inside 406px host height)
     local hDiv = host:CreateTexture(nil, "ARTWORK")
     hDiv:SetHeight(1)
-    hDiv:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -248)
-    hDiv:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -248)
+    hDiv:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -246)
+    hDiv:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -246)
     hDiv:SetColorTexture(unpack(C.headerRule))
 
     local driveHead = Style.Label(host, "Drive", "XiusLFGListingHeadingFont")
     driveHead:SetPoint("TOPLEFT", hDiv, "BOTTOMLEFT", 0, -8)
     driveHead:SetTextColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3])
 
-    local drvDestBox, drvDestEB = F.MakeFormRow(host, -274, "Advertised dest", "Destination to advertise...",
+    panel.drvModeBtns = {}
+    for i = #MODE_PILL_ORDER, 1, -1 do
+        local opt = MODE_PILL_ORDER[i]
+        local b = Style.CreateDarkButton(host, opt.text, "GameFontHighlightSmall")
+        b:SetSize(opt.value == "EATS" and 72 or 56, 18)
+        if i == #MODE_PILL_ORDER then
+            b:SetPoint("TOPRIGHT", hDiv, "BOTTOMRIGHT", 0, -6)
+        else
+            b:SetPoint("RIGHT", panel.drvModeBtns[i + 1], "LEFT", -4, 0)
+        end
+        b._modeValue = opt.value
+        b:SetScript("OnClick", function()
+            Rides.Form.driverServiceType = opt.value
+            panel:Refresh()
+        end)
+        panel.drvModeBtns[i] = b
+    end
+
+    local drvDestBox, drvDestEB, drvDestRow = F.MakeFormRow(host, -276, "Advertised dest", "Destination to advertise...",
         "The destination displayed to riders on your enabled networks.")
     drvDestEB:SetScript("OnTextChanged", function(self, userInput)
         drvDestBox.placeholder:SetShown((self:GetText() or "") == "")
@@ -777,9 +1074,10 @@ function F.BuildRightPane(panel, rightPane)
         end
     end)
     panel.drvDestBox = drvDestBox
+    panel.drvDestRow = drvDestRow
 
-    local drvFareBox, drvFareEB = F.MakeFormRow(host, -302, "Advertised fare", "1g",
-        "Example: 2g5s10c. Wyft accepts 0c; stock Wuber hides fares below 1g (50s wire floor).")
+    local drvFareBox, drvFareEB, drvFareRow = F.MakeFormRow(host, -304, "Advertised fare", "1g",
+        "Example: 2g5s10c. Wyft accepts 0c for summons; Food & Water requires at least 1c (default 50s); stock Wuber hides summon fares below 1g.")
     drvFareEB:SetScript("OnTextChanged", function(self, userInput)
         drvFareBox.placeholder:SetShown((self:GetText() or "") == "")
         if userInput then
@@ -791,6 +1089,7 @@ function F.BuildRightPane(panel, rightPane)
         F.ParseAndFormatFare(drvFareBox, "driverFare", false)
     end)
     panel.drvFareBox = drvFareBox
+    panel.drvFareRow = drvFareRow
 
     local drvStatusFS = Style.Label(host, "Offline", "XiusLFGTextFont")
     drvStatusFS:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -332)
@@ -799,22 +1098,54 @@ function F.BuildRightPane(panel, rightPane)
     drvStatusFS:SetWordWrap(false)
     panel.drvStatusFS = drvStatusFS
 
+    local adBtn = Style.CreateDarkButton(host, "[XRide] Ad", "GameFontHighlightSmall")
+    adBtn:SetSize(88, 26)
+    adBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -352)
+    F.SetTooltip(adBtn, "Format Chat Ad", "Formats an [XRide] ad for your current service and opens chat input (never auto-spams).")
+    adBtn:SetScript("OnClick", function()
+        local svc = Rides.Form.driverServiceType or "SUMMON"
+        local copper = Wire.ParseFare(Rides.Form.driverFare) or (svc == "EATS" and Wire.EATS_DEFAULT_FEE or 10000)
+        local ad = Rides.FormatAd(svc, Rides.Form.driverDestination, copper)
+        Rides.lastAd = ad
+        if _G.ChatFrame_OpenChat then
+            pcall(_G.ChatFrame_OpenChat, ad)
+        else
+            Rides.status = ad
+        end
+        panel:Refresh()
+    end)
+    panel.adBtn = adBtn
+
     local driveBtn, driveBtnLbl = Style.CreateWarmButton(host, "Go Online", "XiusLFGHeadingFont")
     driveBtn:SetHeight(26)
-    driveBtn:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -350)
-    driveBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -350)
+    driveBtn:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -352)
+    driveBtn:SetPoint("RIGHT", adBtn, "LEFT", -6, 0)
     driveBtn:SetScript("OnClick", function()
-        local _, activeDriver = Rides.State()
-        if activeDriver then
-            Rides.Close()
-        else
-            F.ParseAndFormatFare(drvFareBox, "driverFare", false)
-            if Rides.InvalidFare.driverFare then
-                panel:Refresh()
-                return
+        local svc = Rides.Form.driverServiceType or "SUMMON"
+        local _, activeDriver, _, activeEatsProvider = Rides.State()
+        if svc == "EATS" then
+            if activeEatsProvider then
+                Rides.CloseEats()
+            else
+                F.ParseAndFormatFare(drvFareBox, "driverFare", false)
+                if Rides.InvalidFare.driverFare then
+                    panel:Refresh()
+                    return
+                end
+                Rides.OpenEats(Wire.ParseFare(Rides.Form.driverFare))
             end
-            if not Rides.Open(Rides.Form.driverDestination, Wire.ParseFare(Rides.Form.driverFare)) then
-                Rides.status = "Enter a destination and a valid fare."
+        else
+            if activeDriver then
+                Rides.Close()
+            else
+                F.ParseAndFormatFare(drvFareBox, "driverFare", false)
+                if Rides.InvalidFare.driverFare then
+                    panel:Refresh()
+                    return
+                end
+                if not Rides.Open(Rides.Form.driverDestination, Wire.ParseFare(Rides.Form.driverFare), svc) then
+                    Rides.status = "Enter a destination and a valid fare."
+                end
             end
         end
         panel:Refresh()
@@ -835,22 +1166,30 @@ function Rides.BuildFinder(parent, _, isStandalone)
     panel._isStandalone = isStandalone and true or false
     panel._hostFrame = parent
     panel._usesStyleChrome = true
+    panel:EnableMouse(true)
 
+    -- Span the full parent bounds so the gold-trimmed outer border surrounds
+    -- the header, top-left eye portrait, top-right close button, and sits flush
+    -- against all 4 right-edge side tabs (matching Browse.lua / Style.lua).
+    panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+    panel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
     if isStandalone then
-        panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 4, -4)
-        panel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -4, 4)
+        F.ApplyOuterChrome(parent)
     else
-        panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, -24)
-        panel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -6, 6)
+        local baseLevel = (parent and parent.GetFrameLevel and parent:GetFrameLevel()) or 1
+        if not Wire.Hidden(baseLevel) and type(baseLevel) == "number" then
+            panel:SetFrameLevel(max(1, baseLevel))
+        end
+        F.ApplyOuterChrome(panel)
     end
-    F.PaintBox(panel, C.window, C.panelBorder)
+    panel._outerBorderTexture = C.panelBorderTexture or "Interface\\Tooltips\\UI-Tooltip-Border"
     panel:Hide()
 
-    -- Top Header Bar (Browse gradient + centered gold title clear of portrait)
+    -- Top Header Bar (Browse gradient + centered gold title clear of portrait and X button)
     local headerBar = CreateFrame("Frame", nil, panel)
     headerBar:SetHeight(HEADER_H)
-    headerBar:SetPoint("TOPLEFT", panel, "TOPLEFT", 1, -1)
-    headerBar:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -1, -1)
+    headerBar:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -4)
+    headerBar:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -4, -4)
     local headerFill = headerBar:CreateTexture(nil, "BACKGROUND")
     headerFill:SetAllPoints()
     Style.SetGradient(headerFill, "VERTICAL",
@@ -928,8 +1267,19 @@ function Rides.BuildFinder(parent, _, isStandalone)
         panel:Refresh()
     end)
 
+    local trustBtn, trustLbl = Style.CreateDarkButton(toolbar, "All", "XiusLFGTextFont")
+    trustBtn:SetSize(96, 26)
+    trustBtn:SetPoint("LEFT", filterBtn, "RIGHT", 6, 0)
+    F.SetTooltip(trustBtn, "Driver Filter", "Shows all drivers by default. Click to toggle Trusted Only (Friends, Guild, and Recent Groupmates).")
+    trustBtn:SetScript("OnClick", function()
+        Model.SetTrustedOnly(not Model.trustedOnly)
+        panel:Refresh()
+    end)
+    panel.trustBtn = trustBtn
+    panel.trustLbl = trustLbl
+
     local searchBox, searchEB = F.MakeInput(toolbar, 26, "Filter driver or destination...")
-    searchBox:SetPoint("LEFT", filterBtn, "RIGHT", 8, 0)
+    searchBox:SetPoint("LEFT", trustBtn, "RIGHT", 6, 0)
     searchBox:SetPoint("RIGHT", findBtn, "LEFT", -8, 0)
     searchEB:SetScript("OnTextChanged", function(self, userInput)
         searchBox.placeholder:SetShown((self:GetText() or "") == "")
@@ -940,11 +1290,11 @@ function Rides.BuildFinder(parent, _, isStandalone)
     end)
     panel.searchBox = searchBox
 
-    -- Bottom Footer Bar (matches Browse.lua FOOTER_H = 46)
+    -- Bottom Footer Bar (matches Browse.lua FOOTER_H = 46, inset cleanly inside outer border)
     local footer = CreateFrame("Frame", nil, panel)
     footer:SetHeight(FOOTER_H)
-    footer:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 1, 1)
-    footer:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -1, 1)
+    footer:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 4, 4)
+    footer:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -4, 4)
     local footerBg = footer:CreateTexture(nil, "BACKGROUND")
     footerBg:SetAllPoints()
     footerBg:SetColorTexture(unpack(C.footerBg))
@@ -1000,6 +1350,16 @@ function Rides.BuildFinder(parent, _, isStandalone)
         rightPane:SetSize(w - paneW - PANE_GAP, h)
 
         local locW = max(200, paneW - 20)
+        if panel.svcButtons then
+            local svcCount = #panel.svcButtons
+            local svcW = floor((locW - ((svcCount - 1) * 4)) / svcCount)
+            for i = 1, svcCount do
+                local btn = panel.svcButtons[i]
+                btn:ClearAllPoints()
+                btn:SetSize(svcW, 20)
+                btn:SetPoint("LEFT", panel.svcBar, "LEFT", 10 + (i - 1) * (svcW + 4), 0)
+            end
+        end
         local pillW = floor((locW - 6) / 2)
         for i = 1, #panel.locButtons do
             local pill = panel.locButtons[i]
@@ -1024,6 +1384,7 @@ function Rides.BuildFinder(parent, _, isStandalone)
             local entry = entries[i]
             local row = F.AcquireDriverRow(panel, i)
             row._entryKey = entry.key
+            rowEntries[row] = entry
             row:ClearAllPoints()
             row:SetPoint("TOPLEFT", panel.scrollContent, "TOPLEFT", 0, -((i - 1) * DRIVER_ROW_H))
             row:SetPoint("TOPRIGHT", panel.scrollContent, "TOPRIGHT", 0, -((i - 1) * DRIVER_ROW_H))
@@ -1039,6 +1400,30 @@ function Rides.BuildFinder(parent, _, isStandalone)
                 row.badge.fs:SetText("WUBER")
                 row.badge.fs:SetTextColor(BADGE.WUBER_TXT[1], BADGE.WUBER_TXT[2], BADGE.WUBER_TXT[3])
             end
+            local st = SERVICE_STYLES[entry.serviceType] or SERVICE_STYLES.SUMMON
+            row.svcBadge:SetWidth(st.width)
+            F.PaintBox(row.svcBadge, st.bg, st.txt)
+            row.svcBadge.fs:SetText(st.text)
+            row.svcBadge.fs:SetTextColor(st.txt[1], st.txt[2], st.txt[3])
+            local ts = entry.trust and TRUST_STYLES[entry.trust]
+            row.peerFS:ClearAllPoints()
+            row.peerFS:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 10, 6)
+            if ts then
+                row.trustBg:SetColorTexture(unpack(ts.tint))
+                row.trustBg:Show()
+                row.trustBar:SetColorTexture(unpack(ts.txt))
+                row.trustBar:Show()
+                F.PaintBox(row.trustBadge, ts.bg, ts.txt)
+                row.trustBadge.fs:SetText(entry.trustLabel or "")
+                row.trustBadge.fs:SetTextColor(ts.txt[1], ts.txt[2], ts.txt[3])
+                row.trustBadge:Show()
+                row.peerFS:SetPoint("RIGHT", row.trustBadge, "LEFT", -6, 0)
+            else
+                row.trustBg:Hide()
+                row.trustBar:Hide()
+                row.trustBadge:Hide()
+                row.peerFS:SetPoint("RIGHT", row.svcBadge, "LEFT", -6, 0)
+            end
             local selected = (Model.selected == entry.key)
             row.selBg:SetShown(selected)
             row.marker:SetShown(selected)
@@ -1046,6 +1431,7 @@ function Rides.BuildFinder(parent, _, isStandalone)
         end
         for i = total + 1, #panel.driverRows do
             panel.driverRows[i]._entryKey = nil
+            rowEntries[panel.driverRows[i]] = nil
             panel.driverRows[i]:Hide()
         end
         panel.scroll:UpdateRange(max(1, total * DRIVER_ROW_H), false, false)
@@ -1054,6 +1440,28 @@ function Rides.BuildFinder(parent, _, isStandalone)
     function panel:Refresh()
         Model.NormalizeFilter()
         panel.filterLbl:SetText(F.FilterLabel(Model.network))
+        if Model.trustedOnly then
+            panel.trustLbl:SetText("Trusted Only")
+            panel.trustLbl:SetTextColor(BADGE.FRIEND_TXT[1], BADGE.FRIEND_TXT[2], BADGE.FRIEND_TXT[3])
+            panel.trustBtn:SetBackdropBorderColor(BADGE.FRIEND_TXT[1], BADGE.FRIEND_TXT[2], BADGE.FRIEND_TXT[3], 1)
+        else
+            panel.trustLbl:SetText("All")
+            panel.trustLbl:SetTextColor(unpack(C.goldButtonText))
+            panel.trustBtn:SetBackdropBorderColor(unpack(C.panelBorder))
+        end
+        if panel.svcButtons then
+            for i = 1, #panel.svcButtons do
+                local btn = panel.svcButtons[i]
+                local active = (Model.service == btn._serviceValue)
+                if active then
+                    btn:SetBackdropBorderColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3], 1)
+                    btn.label:SetTextColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3])
+                else
+                    btn:SetBackdropBorderColor(unpack(C.panelBorder))
+                    btn.label:SetTextColor(unpack(C.goldButtonText))
+                end
+            end
+        end
         panel.searchBox:SetValue(Model.search)
         panel.clearLocBtn:SetShown((Model.search or "") ~= "")
 
@@ -1074,27 +1482,107 @@ function Rides.BuildFinder(parent, _, isStandalone)
         panel:LayoutPanes()
         panel:RenderDrivers()
 
+        local reqSvc = Rides.Form.serviceType or "SUMMON"
+        local isEatsReq = (reqSvc == "EATS")
+        if panel.reqModeBtns then
+            for i = 1, #panel.reqModeBtns do
+                local b = panel.reqModeBtns[i]
+                local on = (b._modeValue == reqSvc)
+                if on then
+                    b:SetBackdropBorderColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3], 1)
+                    b.label:SetTextColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3])
+                else
+                    b:SetBackdropBorderColor(unpack(C.panelBorder))
+                    b.label:SetTextColor(unpack(C.goldButtonText))
+                end
+            end
+        end
+        panel.reqHead:SetText(isEatsReq and "Food & Water Order" or (reqSvc == "PORTAL" and "Portal Request" or "Custom Ride Request"))
+        panel.peerRow.label:SetText(isEatsReq and "Mage" or "Driver")
+        panel.destRow:SetShown(not isEatsReq)
+        panel.fareRow:SetShown(not isEatsReq)
+        panel.offerRow:SetShown(not isEatsReq)
+        panel.eatsWaterRow:SetShown(isEatsReq)
+        panel.eatsFoodRow:SetShown(isEatsReq)
+        panel.eatsFeeRow:SetShown(isEatsReq)
+        if reqSvc == "PORTAL" then
+            panel.destBox.placeholder:SetText("Portal city (e.g. Stormwind)...")
+        else
+            panel.destBox.placeholder:SetText("Destination (e.g. Stormwind)...")
+        end
+        panel.sendBtnLbl:SetText(isEatsReq and "Place Order" or "Send Request")
+
+        local wRank = Wire.Number(Rides.Form.eatsWaterRank, 7) or 7
+        local fRank = Wire.Number(Rides.Form.eatsFoodRank, 7) or 7
+        local wStacks = Wire.Number(Rides.Form.eatsWaterStacks, 6) or 0
+        local fStacks = Wire.Number(Rides.Form.eatsFoodStacks, 6) or 0
+        panel.eatsWaterRow.rankLbl:SetText("Rank " .. tostring(wRank))
+        panel.eatsWaterRow.stacksFS:SetText(tostring(wStacks) .. (wStacks == 1 and " stack" or " stacks"))
+        panel.eatsFoodRow.rankLbl:SetText("Rank " .. tostring(fRank))
+        panel.eatsFoodRow.stacksFS:SetText(tostring(fStacks) .. (fStacks == 1 and " stack" or " stacks"))
+
         panel.peerBox:SetValue(Rides.Form.peer)
         panel.destBox:SetValue(Rides.Form.destination)
         panel.fareBox:SetValue(Rides.Form.fare)
         panel.offerBox:SetValue(Rides.Form.offer)
+        panel.eatsFeeBox:SetValue(Rides.Form.eatsFee or "50s")
         panel.reqNetLbl:SetText(F.NetworkLabel(Rides.Form.network))
+
+        local drvSvc = Rides.Form.driverServiceType or "SUMMON"
+        local isEatsDrv = (drvSvc == "EATS")
+        if panel.drvModeBtns then
+            for i = 1, #panel.drvModeBtns do
+                local b = panel.drvModeBtns[i]
+                local on = (b._modeValue == drvSvc)
+                if on then
+                    b:SetBackdropBorderColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3], 1)
+                    b.label:SetTextColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3])
+                else
+                    b:SetBackdropBorderColor(unpack(C.panelBorder))
+                    b.label:SetTextColor(unpack(C.goldButtonText))
+                end
+            end
+        end
+        panel.drvDestRow:SetShown(not isEatsDrv)
+        panel.drvFareRow.label:SetText(isEatsDrv and "Delivery fee" or "Advertised fare")
         panel.drvDestBox:SetValue(Rides.Form.driverDestination)
         panel.drvFareBox:SetValue(Rides.Form.driverFare)
 
-        local activeRide, activeDriver = Rides.State()
-        if activeRide then
+        local activeRide, activeDriver, activeEats, activeEatsProvider = Rides.State()
+        if activeEats and (not activeRide or isEatsReq) then
+            local fareTxt = Wire.FormatFare(activeEats.fare) or "?"
+            panel.activeBar.statusFS:SetText(
+                (Wire.Text(activeEats.peer) or "?") .. " · Food & Water (" .. tostring(activeEats.stacks or 0)
+                .. "x) · " .. fareTxt .. " · " .. tostring(activeEats.state or "")
+            )
+            panel.activeBar.acceptBtnLbl:SetText("Got It")
+            panel.activeBar.arrivedBtn:Hide()
+            panel.activeBar:Show()
+        elseif activeRide then
             local fareTxt = Wire.FormatFare(activeRide.fare) or "?"
             panel.activeBar.statusFS:SetText(
                 (Wire.Text(activeRide.peer) or "?") .. " · " .. fareTxt .. " · " .. tostring(activeRide.state or "")
             )
+            panel.activeBar.acceptBtnLbl:SetText("Accepted")
+            panel.activeBar.arrivedBtn:Show()
             panel.activeBar:Show()
         else
             panel.activeBar:Hide()
         end
 
-        if activeDriver then
-            panel.drvStatusFS:SetText("Online · " .. Model.ActiveNetworksLabel())
+        if isEatsDrv then
+            if activeEatsProvider then
+                panel.drvStatusFS:SetText("Online · Food & Water · " .. Model.ActiveNetworksLabel())
+                panel.drvStatusFS:SetTextColor(BADGE.ONLINE[1], BADGE.ONLINE[2], BADGE.ONLINE[3])
+                panel.driveBtnLbl:SetText("Go Offline")
+            else
+                panel.drvStatusFS:SetText("Offline · Food & Water")
+                panel.drvStatusFS:SetTextColor(BADGE.MUTED[1], BADGE.MUTED[2], BADGE.MUTED[3])
+                panel.driveBtnLbl:SetText("Go Online")
+            end
+        elseif activeDriver then
+            local modeLabel = (activeDriver.serviceType == "PORTAL") and "Portal" or "Summon"
+            panel.drvStatusFS:SetText("Online · " .. modeLabel .. " · " .. Model.ActiveNetworksLabel())
             panel.drvStatusFS:SetTextColor(BADGE.ONLINE[1], BADGE.ONLINE[2], BADGE.ONLINE[3])
             panel.driveBtnLbl:SetText("Go Offline")
         else
@@ -1113,6 +1601,9 @@ function Rides.BuildFinder(parent, _, isStandalone)
     end
 
     panel:SetScript("OnShow", function(self)
+        if Rides.RefreshTrust then
+            Rides.RefreshTrust()
+        end
         F.ApplyPanelTheme(self)
         self:LayoutPanes()
         self:Refresh()
