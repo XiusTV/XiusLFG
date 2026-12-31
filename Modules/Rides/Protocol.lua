@@ -116,16 +116,38 @@ function Wire.ID(value)
     return value and #value == 6 and value:match("^[A-Za-z]+$") and value or nil
 end
 
+function Wire.IsRealmTail(tail)
+    tail = Wire.Text(tail)
+    if not tail or tail == "" then return false end
+    local low = tail:lower()
+    if low:find("%d") or low:match("^camwow") then return true end
+    local realm = Wire.Text(GetRealmName and GetRealmName())
+    if realm and realm ~= "" then
+        local normRealm = realm:lower():gsub("[%s%-]", "")
+        local normTail = low:gsub("[%s%-]", "")
+        if normTail == normRealm then return true end
+    end
+    return false
+end
+
 function Wire.Peer(value)
     value = Wire.Text(value)
-    if not value or #value > 64 or value:find("[%z\1-\31|~]") then return nil end
-    value = value:match("^%s*(.-)%s*$"):gsub("%s*%-%s*", "-"):gsub("%s+", "-")
-    if value == "" or value:find("[^%w%-%128-\255]") then return nil end
-    return value, value:lower()
+    if not value or #value > 80 or value:find("[%z\1-\31|~]") then return nil end
+    local raw = value:match("^%s*(.-)%s*$")
+    if raw == "" or raw:find("[^%w%-%s'%128-\255]") then return nil end
+    local stripped = raw
+    local head, tail = raw:match("^(.-)%-([^%-]+)$")
+    if head and head ~= "" and tail and Wire.IsRealmTail(tail) then
+        stripped = head
+    end
+    local key = stripped:lower():gsub("[%s%-]+", " "):match("^%s*(.-)%s*$")
+    if not key or key == "" then return nil end
+    local peer = raw:gsub("%s*%-%s*", "-"):gsub("%s+", "-")
+    return peer, key
 end
 
 local channelWords = {ride=true, lift=true, road=true, trip=true, fare=true, route=true,
-    wheel=true, lane=true, mile=true, path=true, hop=true, way=true}
+    wheel=true, lane=true, mile=true, path=true, hop=true, way=true, stop=true}
 
 function Wire.Channel(prefix, name)
     local network = Wire.networks[prefix]
@@ -138,14 +160,18 @@ function Wire.Channel(prefix, name)
 end
 
 function Wire.Beacon(fields)
+    if fields[7] == "paused" then
+        return { paused = true }
+    end
     local price = Wire.Number(fields[5], 99999999)
-    if not price or not fields[1] or fields[1] == "" or fields[7] ~= "open" or fields[16] == "0" then return nil end
+    if not price or not fields[1] or fields[1] == "" then return nil end
+    if fields[7] ~= "open" and fields[7] ~= "busy" then return nil end
     local real = Wire.Number(fields[36], 4999)
     if price == 5000 and real then price = real end
     local x, y = Wire.Number(fields[3], 1000), Wire.Number(fields[4], 1000)
     return {
-        destination = fields[1], fare = price, service = fields[6], faction = fields[10],
-        map = Wire.Number(fields[2], 999999), x = x and x / 1000, y = y and y / 1000,
-        seats = Wire.Number(fields[9], 40),
+        destination = fields[1], fare = price, service = fields[6], state = fields[7],
+        faction = fields[10], map = Wire.Number(fields[2], 999999),
+        x = x and x / 1000, y = y and y / 1000, seats = Wire.Number(fields[9], 40),
     }
 end

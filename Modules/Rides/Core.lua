@@ -146,11 +146,12 @@ end
 
 local function join(prefix)
     if room(prefix) then return true end
-    if not JoinTemporaryChannel then return false end
+    local joinFn = JoinTemporaryChannel or JoinChannelByName
+    if not joinFn then return false end
     local network = Wire.networks[prefix]
     local side = faction()
     local name = preferred[prefix] or (side and network.root .. "Ride" .. side or network.legacy)
-    return pcall(JoinTemporaryChannel, name)
+    return pcall(joinFn, name)
 end
 
 local function location()
@@ -175,7 +176,7 @@ local function sendBeacon(prefix, channel, target)
     local price = driver.fare
     local map, x, y = location()
     return queue(prefix, "D", channel, target, driver.destination, map, x, y, price,
-        "Portal", "open", 1, "", faction() or "", "", "", "", "1", currentRealm(), "1")
+        "Portal", "open", 1, "", faction() or "", "2.3.0", "", "", "1", currentRealm(), "1")
 end
 
 local function broadcast(kind)
@@ -211,6 +212,7 @@ local function expire()
         if row.expires <= t then requests[key], changedRows = nil, true end
     end
     if ride and ride.state == "requested" and ride.expires <= t then
+        direct(ride, "C", ride.id, "t")
         ride.state = "timed out"
         changedRows = true
     elseif ride and ride.state == "requested" and ride.retry and ride.retry <= t then
@@ -236,7 +238,7 @@ local function scheduleMaintenance()
     maintenance = C_Timer.NewTimer(2, tick)
 end
 
-function Rides.Discover()
+function Rides.Discover(silent)
     if not enabled() or not (C_Timer and C_Timer.NewTimer) or now() - lastDiscovery < 20 then return false end
     lastDiscovery = now()
     local waiting = {}
@@ -262,7 +264,28 @@ function Rides.Discover()
             end
         end)
     end
-    changed("Finding drivers on the enabled networks.")
+    if not silent then
+        changed("Finding drivers on the enabled networks.")
+    end
+    return true
+end
+
+function Rides.Refresh()
+    if not enabled() then
+        changed("Enable Rides in settings to scan for drivers.")
+        return false
+    end
+    expire()
+    local discovered = Rides.Discover(true)
+    local count = 0
+    for _, row in pairs(drivers) do
+        if enabled(row.prefix) then
+            count = count + 1
+        end
+    end
+    local word = count == 1 and "driver" or "drivers"
+    local suffix = discovered and " (scanning...)" or ""
+    changed("Refreshed · " .. count .. " " .. word .. suffix)
     return true
 end
 
@@ -300,21 +323,53 @@ local function rideID()
     return table.concat(chars)
 end
 
-local terminal = { ["timed out"]=true, cancelled=true, declined=true, paid=true, done=true }
+local terminal = { ["timed out"]=true, cancelled=true, declined=true, paid=true, done=true, failed=true }
 
 function Rides.Request(prefix, target, destination, fare, offer)
-    if ride and not terminal[ride.state] then return false end
+    if not enabled(prefix) then
+        changed("Selected ride network is disabled.")
+        return false
+    end
     local peer, key = Wire.Peer(target)
+    if not peer or not key then
+        changed("Enter a valid driver name.")
+        return false
+    end
     local my, full = currentName()
-    destination, fare = safeDestination(destination), Wire.Number(fare, 99999999)
-    if not (peer and key ~= my and key ~= full and destination and fare and enabled(prefix)) then return false end
+    if key == my or key == full then
+        changed("You cannot request a ride from yourself.")
+        return false
+    end
+    destination = safeDestination(destination)
+    if not destination then
+        changed("Enter a valid destination.")
+        return false
+    end
+    fare = Wire.Number(fare, 99999999)
+    if not fare then
+        changed("Enter a valid fare (e.g. 2g5s10c).")
+        return false
+    end
+    if ride and not terminal[ride.state] then
+        if ride.state == "requested" then
+            direct(ride, "C", ride.id)
+            ride = nil
+        else
+            local msg = "Active ride with " .. (ride.peer or "?") .. " (" .. tostring(ride.state) .. "). Cancel it first."
+            changed(msg)
+            return false
+        end
+    end
     offer = Wire.Number(offer, 99999999)
     local r = {prefix=prefix, peer=peer, key=key, id=rideID(), destination=destination,
         fare=fare, offer=offer, expires=now()+40, retry=now()+8, state="requested"}
-    if not requestWire(r) then return false end
+    if not requestWire(r) then
+        changed("Could not send ride request. Check network settings.")
+        return false
+    end
     ride = r
     scheduleMaintenance()
-    changed("Ride requested.")
+    changed("Ride requested from " .. peer .. ".")
     return true
 end
 
@@ -351,9 +406,12 @@ end
 function Rides.Cancel(key)
     local r = key and requests[key] or (not key and ride)
     if not r or terminal[r.state] then return false end
-    local kind = key and r.state == "requested" and "N" or "C"
     local ok
-    if kind == "N" then ok = direct(r, kind, r.id, "busy") else ok = direct(r, kind, r.id) end
+    if key then
+        ok = direct(r, "N", r.id, "busy")
+    else
+        ok = direct(r, "C", r.id)
+    end
     if not ok then return false end
     r.state, r.expires = "cancelled", now() + 30
     changed("Ride cancelled.")
@@ -382,6 +440,11 @@ local function hearDriver(prefix, key, peer, kind, f)
         drivers[entryKey] = nil
     else
         local row = Wire.Beacon(f)
+        if row and row.paused then
+            drivers[entryKey] = nil
+            changed()
+            return
+        end
         local side = faction()
         if not row or (side and row.faction ~= "" and row.faction ~= side) then return end
         row.prefix, row.peer, row.expires = prefix, peer, now() + 150
@@ -406,16 +469,27 @@ local function hearRequest(prefix, peer, key, id, f)
         end
         return
     end
+    if not driver then
+        queue(prefix, "N", "WHISPER", peer, id, "closed")
+        return
+    end
     local fare = Wire.Number(f[3], 99999999)
-    local destination = safeDestination(f[2])
-    if not driver or not fare or not destination or f[9] == "g" then return end
-    if destination:lower() ~= driver.destination:lower() then return end
+    local rawDest = Wire.Text(f[2])
+    local destination = (not rawDest or rawDest == "") and driver.destination or safeDestination(rawDest)
+    if not fare or not destination or f[9] == "g" then return end
+    if destination:lower() ~= driver.destination:lower() then
+        queue(prefix, "N", "WHISPER", peer, id, "closed")
+        return
+    end
     local count = 0
     for _, request in pairs(requests) do
         if request.prefix == prefix and request.key == key and not terminal[request.state] then return end
         count = count + 1
     end
-    if count >= 20 then return end
+    if count >= 20 then
+        queue(prefix, "N", "WHISPER", peer, id, "full")
+        return
+    end
     requests[rid] = {prefix=prefix, peer=peer, key=key, id=id, destination=destination, fare=fare,
         offer=Wire.Number(f[8], 99999999), state="requested", expires=now()+40}
     scheduleMaintenance()
@@ -433,16 +507,20 @@ local function hearRide(r, kind, f)
             return
         end
         r.fare, r.eta, r.state = fare, Wire.Number(f[3], 3600), "accepted"
-    elseif kind == "N" and r.state == "requested" then
-        r.state, r.detail = "declined", f[2]
+    elseif kind == "N" and (r.state == "requested" or r.state == "accepted" or r.state == "invited") then
+        r.state = "declined"
+        r.detail = (f[3] == "closed") and "closed" or f[2]
     elseif kind == "C" then
         r.state = "cancelled"
-    elseif r.state == "requested" then
-        return
     elseif kind == "S" and (f[2] == "gift" or f[2] == "crew") then
         r.fare, r.detail = 0, f[2]
-    elseif kind == "S" and stages[f[2]] then
-        r.state, r.payee = f[2], Wire.Peer(f[3])
+        if r.state == "requested" then r.state = "accepted" end
+    elseif r.state == "requested" then
+        return
+    elseif kind == "S" then
+        local stage = (f[2] == "waiting") and "portal" or f[2]
+        if not stages[stage] then return end
+        r.state, r.payee = stage, Wire.Peer(f[3])
     elseif kind == "P" then
         r.position, r.eta = Wire.Number(f[2], 40), Wire.Number(f[3], 3600)
     elseif kind == "G" then
@@ -463,10 +541,16 @@ function Rides.Receive(prefix, message, channel, sender, channelName)
     local kind, f = Wire.Decode(message)
     if not kind then return end
     if channel == "CHANNEL" and not Wire.Channel(prefix, channelName) then return end
-    if kind == "Q" and driver and now() - lastReply >= 15
-        and (channel == "CHANNEL" or channel == "WHISPER" or channel == "GUILD" or channel == "PARTY" or channel == "RAID") then
-        lastReply = now()
-        sendBeacon(prefix, "WHISPER", peer)
+    if kind == "Q" and driver then
+        if channel == "WHISPER" then
+            sendBeacon(prefix, "WHISPER", peer)
+            return
+        elseif now() - lastReply >= 15
+            and (channel == "CHANNEL" or channel == "GUILD" or channel == "PARTY" or channel == "RAID") then
+            lastReply = now()
+            sendBeacon(prefix, "WHISPER", peer)
+            return
+        end
         return
     end
     if (channel == "CHANNEL" or channel == "WHISPER") and (kind == "D" or kind == "X") then
@@ -494,6 +578,41 @@ function Rides.Receive(prefix, message, channel, sender, channelName)
     end
 end
 
+local function matchOfflinePlayer(msg)
+    msg = Wire.Text(msg)
+    if not msg then return nil end
+    local tmpl = Wire.Text(_G.ERR_CHAT_PLAYER_NOT_FOUND_S)
+    if tmpl then
+        local pat = "^" .. tmpl:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1"):gsub("%%%%s", "(.+)") .. "$"
+        local name = msg:match(pat)
+        if name then return name end
+    end
+    return msg:match("^No player named '([^']+)'")
+end
+
+function Rides.HandleSystemMessage(msg)
+    local missing = matchOfflinePlayer(msg)
+    if not missing then return false end
+    local _, missingKey = Wire.Peer(missing)
+    if not missingKey then return false end
+    local updated = false
+    if ride and ride.state == "requested" and ride.key == missingKey then
+        ride = nil
+        updated = true
+    end
+    for entryKey, row in pairs(drivers) do
+        local _, rowKey = Wire.Peer(row.peer)
+        if rowKey == missingKey then
+            drivers[entryKey] = nil
+            updated = true
+        end
+    end
+    if updated then
+        changed("Driver " .. missing .. " is offline.")
+    end
+    return updated
+end
+
 function Rides.Sync()
     config = Rides.Settings()
     for prefix in pairs(Wire.networks) do
@@ -507,8 +626,10 @@ function Rides.Sync()
     if ride and not enabled(ride.prefix) then ride = nil end
     if enabled() and (enabled("WUBER") or enabled("WYFT")) then
         frame:RegisterEvent("CHAT_MSG_ADDON")
+        frame:RegisterEvent("CHAT_MSG_SYSTEM")
     else
         frame:UnregisterEvent("CHAT_MSG_ADDON")
+        frame:UnregisterEvent("CHAT_MSG_SYSTEM")
         driver = nil
         stop(pump)
         stop(maintenance)
@@ -523,6 +644,8 @@ frame:SetScript("OnEvent", function(self, event, prefix, message, channel, sende
     if event == "PLAYER_LOGIN" then
         self:UnregisterEvent("PLAYER_LOGIN")
         Rides.Sync()
+    elseif event == "CHAT_MSG_SYSTEM" then
+        Rides.HandleSystemMessage(prefix)
     elseif event == "CHAT_MSG_ADDON" then
         if Wire.Text(channel) == "CHANNEL" and not Wire.Text(name) then
             local id = Wire.Number(localID, 1000)

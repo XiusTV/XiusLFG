@@ -145,7 +145,7 @@ function Rides.BuildOptions(api, redraw)
 
     api:AddSection("Drive")
     edit(api, "Advertised destination", "driverDestination", "The destination displayed to riders on the selected networks.")
-    fareEdit(api, "Advertised fare", "driverFare", false, "Wyft accepts zero. Stock Wuber filters out fares below 50s.")
+    fareEdit(api, "Advertised fare", "driverFare", false, "Wyft accepts 0c; stock Wuber hides fares below 1g (50s wire floor).")
     api:AddButtonRow(driver and "Driver listing open" or "Driver listing closed", driver and "Go Offline" or "Go Online", function()
         if driver then Rides.Close()
         elseif invalidFare.driverFare then print("Use format: 2g5s10c") return

@@ -399,7 +399,7 @@ end
 
 function F.MakeFormRow(parent, y, labelText, placeholder, tooltipText)
     local row = CreateFrame("Frame", nil, parent)
-    row:SetHeight(26)
+    row:SetHeight(24)
     row:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, y)
     row:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -12, y)
 
@@ -410,7 +410,7 @@ function F.MakeFormRow(parent, y, labelText, placeholder, tooltipText)
     lbl:SetWordWrap(false)
     lbl:SetTextColor(0.88, 0.85, 0.78)
 
-    local box, eb = F.MakeInput(row, 26, placeholder)
+    local box, eb = F.MakeInput(row, 24, placeholder)
     box:SetPoint("LEFT", lbl, "RIGHT", 8, 0)
     box:SetPoint("RIGHT", row, "RIGHT", 0, 0)
 
@@ -613,15 +613,18 @@ end
 ---------------------------------------------------------------------------
 
 function F.BuildRightPane(panel, rightPane)
+    if rightPane.SetClipsChildren then
+        rightPane:SetClipsChildren(true)
+    end
     local host = CreateFrame("Frame", nil, rightPane)
     host:SetPoint("TOPLEFT", rightPane.header, "BOTTOMLEFT", 0, 0)
     host:SetPoint("BOTTOMRIGHT", rightPane, "BOTTOMRIGHT", 0, 0)
 
     local reqHead = Style.Label(host, "Custom Ride Request", "XiusLFGListingHeadingFont")
-    reqHead:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -10)
+    reqHead:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -8)
     reqHead:SetTextColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3])
 
-    local peerBox, peerEB = F.MakeFormRow(host, -34, "Driver", "Driver whisper name...",
+    local peerBox, peerEB = F.MakeFormRow(host, -26, "Driver", "Driver whisper name...",
         "Enter the driver's full whisper name, or click a driver row on the left.")
     peerEB:SetScript("OnTextChanged", function(self, userInput)
         peerBox.placeholder:SetShown((self:GetText() or "") == "")
@@ -631,7 +634,7 @@ function F.BuildRightPane(panel, rightPane)
     end)
     panel.peerBox = peerBox
 
-    local destBox, destEB = F.MakeFormRow(host, -66, "Destination", "Destination (e.g. Stormwind)...",
+    local destBox, destEB = F.MakeFormRow(host, -54, "Destination", "Destination (e.g. Stormwind)...",
         "Use the destination advertised by the driver, or click a Default Location on the left.")
     destEB:SetScript("OnTextChanged", function(self, userInput)
         destBox.placeholder:SetShown((self:GetText() or "") == "")
@@ -641,7 +644,7 @@ function F.BuildRightPane(panel, rightPane)
     end)
     panel.destBox = destBox
 
-    local fareBox, fareEB = F.MakeFormRow(host, -98, "Maximum fare", "1g",
+    local fareBox, fareEB = F.MakeFormRow(host, -82, "Maximum fare", "1g",
         "Example: 2g5s10c, 1g, or 50s. An acceptance above this amount is declined.")
     fareEB:SetScript("OnTextChanged", function(self, userInput)
         fareBox.placeholder:SetShown((self:GetText() or "") == "")
@@ -655,7 +658,7 @@ function F.BuildRightPane(panel, rightPane)
     end)
     panel.fareBox = fareBox
 
-    local offerBox, offerEB = F.MakeFormRow(host, -130, "Optional offer", "Leave blank for requested fare...",
+    local offerBox, offerEB = F.MakeFormRow(host, -110, "Optional offer", "Leave blank for requested fare...",
         "Example: 2g5s10c. Leave blank to send the requested fare without a separate offer.")
     offerEB:SetScript("OnTextChanged", function(self, userInput)
         offerBox.placeholder:SetShown((self:GetText() or "") == "")
@@ -670,9 +673,9 @@ function F.BuildRightPane(panel, rightPane)
     panel.offerBox = offerBox
 
     local netRow = CreateFrame("Frame", nil, host)
-    netRow:SetHeight(26)
-    netRow:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -162)
-    netRow:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -162)
+    netRow:SetHeight(24)
+    netRow:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -138)
+    netRow:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -138)
 
     local netLbl = Style.Label(netRow, "Network", "XiusLFGTextFont")
     netLbl:SetPoint("LEFT", netRow, "LEFT", 0, 0)
@@ -681,7 +684,7 @@ function F.BuildRightPane(panel, rightPane)
     netLbl:SetTextColor(0.88, 0.85, 0.78)
 
     local netBtn, netBtnLbl = Style.CreateDarkButton(netRow, F.NetworkLabel(Rides.Form.network), "XiusLFGTextFont")
-    netBtn:SetHeight(26)
+    netBtn:SetHeight(24)
     netBtn:SetPoint("LEFT", netLbl, "RIGHT", 8, 0)
     netBtn:SetPoint("RIGHT", netRow, "RIGHT", 0, 0)
     F.SetTooltip(netBtn, "Target Network", "Matches the selected driver card automatically. Click to switch for custom requests.")
@@ -700,9 +703,9 @@ function F.BuildRightPane(panel, rightPane)
     panel.reqNetLbl = netBtnLbl
 
     local sendBtn = Style.CreateBurgundyButton(host, "Send Request", "XiusLFGHeadingFont")
-    sendBtn:SetHeight(28)
-    sendBtn:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -196)
-    sendBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -196)
+    sendBtn:SetHeight(26)
+    sendBtn:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -166)
+    sendBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -166)
     sendBtn:SetScript("OnClick", function()
         F.ParseAndFormatFare(fareBox, "fare", false)
         F.ParseAndFormatFare(offerBox, "offer", true)
@@ -712,43 +715,41 @@ function F.BuildRightPane(panel, rightPane)
         end
         local fareCopper = Wire.ParseFare(Rides.Form.fare)
         local offerCopper = (Rides.Form.offer and Rides.Form.offer ~= "") and Wire.ParseFare(Rides.Form.offer) or nil
-        if not Rides.Request(Rides.Form.network, Rides.Form.peer, Rides.Form.destination, fareCopper, offerCopper) then
-            Rides.status = "Check the driver, destination, fare, network, and any active ride."
-        end
+        Rides.Request(Rides.Form.network, Rides.Form.peer, Rides.Form.destination, fareCopper, offerCopper)
         panel:Refresh()
     end)
     panel.sendBtn = sendBtn
 
     local activeBar = CreateFrame("Frame", nil, host, _G.BackdropTemplateMixin and "BackdropTemplate" or nil)
-    activeBar:SetHeight(48)
-    activeBar:SetPoint("TOPLEFT", sendBtn, "BOTTOMLEFT", 0, -8)
-    activeBar:SetPoint("TOPRIGHT", sendBtn, "BOTTOMRIGHT", 0, -8)
+    activeBar:SetHeight(44)
+    activeBar:SetPoint("TOPLEFT", sendBtn, "BOTTOMLEFT", 0, -6)
+    activeBar:SetPoint("TOPRIGHT", sendBtn, "BOTTOMRIGHT", 0, -6)
     F.PaintBox(activeBar, C.subFilterBg, C.panelBorder)
     activeBar:Hide()
 
     local activeFS = Style.Label(activeBar, "", "XiusLFGListingActivityFont")
-    activeFS:SetPoint("TOPLEFT", activeBar, "TOPLEFT", 8, -5)
-    activeFS:SetPoint("TOPRIGHT", activeBar, "TOPRIGHT", -8, -5)
+    activeFS:SetPoint("TOPLEFT", activeBar, "TOPLEFT", 8, -4)
+    activeFS:SetPoint("TOPRIGHT", activeBar, "TOPRIGHT", -8, -4)
     activeFS:SetJustifyH("LEFT")
     activeFS:SetWordWrap(false)
     activeBar.statusFS = activeFS
 
     local cancelBtn = Style.CreateDarkButton(activeBar, "Cancel", "GameFontNormalSmall")
-    cancelBtn:SetSize(72, 20)
-    cancelBtn:SetPoint("BOTTOMLEFT", activeBar, "BOTTOMLEFT", 8, 5)
+    cancelBtn:SetSize(72, 18)
+    cancelBtn:SetPoint("BOTTOMLEFT", activeBar, "BOTTOMLEFT", 8, 4)
     cancelBtn:SetScript("OnClick", function()
         Rides.Cancel()
         panel:Refresh()
     end)
     local acceptBtn = Style.CreateDarkButton(activeBar, "Accepted", "GameFontNormalSmall")
-    acceptBtn:SetSize(80, 20)
+    acceptBtn:SetSize(80, 18)
     acceptBtn:SetPoint("LEFT", cancelBtn, "RIGHT", 6, 0)
     acceptBtn:SetScript("OnClick", function()
         Rides.Acknowledge("Y")
         panel:Refresh()
     end)
     local arrivedBtn = Style.CreateDarkButton(activeBar, "Arrived", "GameFontNormalSmall")
-    arrivedBtn:SetSize(72, 20)
+    arrivedBtn:SetSize(72, 18)
     arrivedBtn:SetPoint("LEFT", acceptBtn, "RIGHT", 6, 0)
     arrivedBtn:SetScript("OnClick", function()
         Rides.Acknowledge("L")
@@ -756,18 +757,18 @@ function F.BuildRightPane(panel, rightPane)
     end)
     panel.activeBar = activeBar
 
-    -- Horizontal divider between Request and Drive
+    -- Horizontal divider between Request and Drive (fits cleanly inside 406px host height)
     local hDiv = host:CreateTexture(nil, "ARTWORK")
     hDiv:SetHeight(1)
-    hDiv:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -288)
-    hDiv:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -288)
+    hDiv:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -248)
+    hDiv:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -248)
     hDiv:SetColorTexture(unpack(C.headerRule))
 
     local driveHead = Style.Label(host, "Drive", "XiusLFGListingHeadingFont")
-    driveHead:SetPoint("TOPLEFT", hDiv, "BOTTOMLEFT", 0, -10)
+    driveHead:SetPoint("TOPLEFT", hDiv, "BOTTOMLEFT", 0, -8)
     driveHead:SetTextColor(BADGE.GOLD[1], BADGE.GOLD[2], BADGE.GOLD[3])
 
-    local drvDestBox, drvDestEB = F.MakeFormRow(host, -322, "Advertised dest", "Destination to advertise...",
+    local drvDestBox, drvDestEB = F.MakeFormRow(host, -274, "Advertised dest", "Destination to advertise...",
         "The destination displayed to riders on your enabled networks.")
     drvDestEB:SetScript("OnTextChanged", function(self, userInput)
         drvDestBox.placeholder:SetShown((self:GetText() or "") == "")
@@ -777,8 +778,8 @@ function F.BuildRightPane(panel, rightPane)
     end)
     panel.drvDestBox = drvDestBox
 
-    local drvFareBox, drvFareEB = F.MakeFormRow(host, -354, "Advertised fare", "1g",
-        "Example: 2g5s10c. Wyft accepts 0c; stock Wuber filters fares below 50s.")
+    local drvFareBox, drvFareEB = F.MakeFormRow(host, -302, "Advertised fare", "1g",
+        "Example: 2g5s10c. Wyft accepts 0c; stock Wuber hides fares below 1g (50s wire floor).")
     drvFareEB:SetScript("OnTextChanged", function(self, userInput)
         drvFareBox.placeholder:SetShown((self:GetText() or "") == "")
         if userInput then
@@ -792,16 +793,16 @@ function F.BuildRightPane(panel, rightPane)
     panel.drvFareBox = drvFareBox
 
     local drvStatusFS = Style.Label(host, "Offline", "XiusLFGTextFont")
-    drvStatusFS:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -388)
-    drvStatusFS:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -388)
+    drvStatusFS:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -332)
+    drvStatusFS:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -332)
     drvStatusFS:SetJustifyH("LEFT")
     drvStatusFS:SetWordWrap(false)
     panel.drvStatusFS = drvStatusFS
 
     local driveBtn, driveBtnLbl = Style.CreateWarmButton(host, "Go Online", "XiusLFGHeadingFont")
-    driveBtn:SetHeight(28)
-    driveBtn:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -412)
-    driveBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -412)
+    driveBtn:SetHeight(26)
+    driveBtn:SetPoint("TOPLEFT", host, "TOPLEFT", 12, -350)
+    driveBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -12, -350)
     driveBtn:SetScript("OnClick", function()
         local _, activeDriver = Rides.State()
         if activeDriver then
@@ -912,8 +913,12 @@ function Rides.BuildFinder(parent, _, isStandalone)
     refreshBtn:SetSize(86, 26)
     refreshBtn:SetPoint("RIGHT", toolbar, "RIGHT", -10, 0)
     refreshBtn:SetScript("OnClick", function()
+        if Rides.Refresh then
+            Rides.Refresh()
+        end
         panel:Refresh()
     end)
+    panel.refreshBtn = refreshBtn
 
     local findBtn = Style.CreateBurgundyButton(toolbar, "Find Drivers", "XiusLFGHeadingFont")
     findBtn:SetSize(112, 26)
@@ -953,6 +958,7 @@ function Rides.BuildFinder(parent, _, isStandalone)
     settingsBtn:SetSize(90, 28)
     settingsBtn:SetPoint("RIGHT", footer, "RIGHT", -10, 0)
     settingsBtn:SetScript("OnClick", F.OpenSettings)
+    panel.settingsBtn = settingsBtn
 
     local footerFS = Style.Label(footer, "", "XiusLFGTextFont")
     footerFS:SetPoint("LEFT", footer, "LEFT", 12, 0)
@@ -1098,7 +1104,12 @@ function Rides.BuildFinder(parent, _, isStandalone)
         end
 
         local summary = Model.Summary()
-        panel.footerFS:SetText(summary)
+        local statusTxt = Wire.Text(Rides.status)
+        if statusTxt and statusTxt ~= "" then
+            panel.footerFS:SetText(summary .. "  |cffFFD100· " .. statusTxt .. "|r")
+        else
+            panel.footerFS:SetText(summary)
+        end
     end
 
     panel:SetScript("OnShow", function(self)
